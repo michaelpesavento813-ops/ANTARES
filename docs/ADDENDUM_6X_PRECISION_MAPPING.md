@@ -84,7 +84,7 @@ Treat makeup, hair color, hairstyle, expression, clothing, and accessories as te
 | Gate | Required evidence | Current state |
 | --- | --- | --- |
 | Estimate labeling | Single-photo and batch exports retain uncalibrated provenance without physical units | Covered by the estimate-labeling regression on this branch |
-| Acquisition and calibration | Guided capture and externally acquired data import, scale provenance and independent reference fixtures with stated uncertainty | Open. Metric reference data and a validated acquisition or import workflow are required |
+| Acquisition and calibration | Guided capture and externally acquired data import, scale provenance and independent reference fixtures with stated uncertainty | The [external evidence comparator](METRIC_EVIDENCE_PROTOCOL.md) evaluates all 17 numerical limits. Guided capture, native import, independent reference data and physical review remain open |
 | Reconstruction and master | Multi-view reconciliation, conflict review, versioning, and before/after comparisons of locked geometry | Open |
 | Anatomical textures | SUBJECT isolation, source and revision recovery, mirrored and ambiguous inputs, artwork fidelity and calibrated placement | Open |
 | Rendering | Cross-pose geometry preservation, texture placement and occlusion, appearance-only edits and authorized derivatives | Open |

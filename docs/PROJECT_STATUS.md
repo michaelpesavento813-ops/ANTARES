@@ -40,3 +40,5 @@
 - The photographic landmark path exposes only uncalibrated estimates. Independent calibration and metric fixtures, dense multi-reference reconstruction, persistent locked master geometry, and anatomical texture mapping remain open release gates.
 
 - Android 15 CI run [46216759600](https://github.com/michaelpesavento813-ops/ANTARES/actions/runs/46216759600) passed the uncalibrated estimate-labeling regression. Independent physical accuracy qualification remains open.
+
+- The [6X metric acceptance protocol](METRIC_EVIDENCE_PROTOCOL.md) and local comparator now evaluate predeclared matched distances and 3D points against independently supplied reference evidence. Synthetic regressions exercise boundaries, uncertainty, missing samples, incompatible inputs, and CLI output. Real calibrated evidence is needed for physical qualification. This checkpoint adds no Android capture or import path.
