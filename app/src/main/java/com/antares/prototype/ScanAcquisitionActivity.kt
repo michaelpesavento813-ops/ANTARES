@@ -10,10 +10,12 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.net.Uri
 import android.os.Bundle
+import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.view.MotionEvent
 import android.view.View
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -57,12 +59,14 @@ class ScanAcquisitionActivity : Activity() {
     private lateinit var content: LinearLayout
     private lateinit var body: LinearLayout
     private var pending: String? = null
+    private var pendingExport: Bundle? = null
     private var busy = false
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         project = intent.getLongExtra("project", 0)
         pending = state?.getString("pendingCapture")
+        pendingExport = state?.getBundle("meshExport")
         val subject = store.projects().singleOrNull { it.id == project }
         if (subject == null) {
             finish()
@@ -91,6 +95,7 @@ class ScanAcquisitionActivity : Activity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putString("pendingCapture", pending)
+        outState.putBundle("meshExport", pendingExport)
         super.onSaveInstanceState(outState)
     }
 
@@ -175,6 +180,26 @@ class ScanAcquisitionActivity : Activity() {
                 file.delete()
                 cameraGuide()
             }
+        } else if (request == SAVE_DISTANCE_JSON || request == SAVE_DISTANCE_CSV) {
+            val record = pendingExport
+            pendingExport = null
+            val destination = data?.data
+            if (result == RESULT_OK && record != null && destination != null) guarded {
+                val mesh = store.meshes(project).singleOrNull {
+                    it.sha256 == record.getString("sha256") && it.format.name == record.getString("format")
+                } ?: error("Open the saved mesh and choose Save As again")
+                val distance = store.meshDistances(project, mesh).singleOrNull {
+                    it.firstIndex == record.getInt("first") && it.secondIndex == record.getInt("second")
+                } ?: error("Open the saved distance and choose Save As again")
+                background("Saving and checking the exported file…", {
+                    val bytes = (if (request == SAVE_DISTANCE_JSON) distance.json(mesh).toString(2) + "\n"
+                        else distance.csv(mesh)).toByteArray(Charsets.UTF_8)
+                    saveMeshDistance(applicationContext, destination, bytes)
+                }) { saved ->
+                    openMesh(mesh)
+                    AlertDialog.Builder(this).setTitle("File saved").setMessage(saved).setPositiveButton("OK", null).show()
+                }
+            }
         } else if (request == OPEN_MESH && result == RESULT_OK) {
             val uri = data?.data ?: return
             AlertDialog.Builder(this).setTitle("Confirm the mesh belongs to this SUBJECT")
@@ -227,9 +252,84 @@ class ScanAcquisitionActivity : Activity() {
         body.removeAllViews()
         label(mesh.label, 24f)
         label("${preview.vertices} vertices · ${preview.faces} faces")
-        label("Drag to rotate the wireframe preview. Source units are unverified. No physical dimensions or confidence values have been established.")
-        body.addView(MeshView(this, preview), LinearLayout.LayoutParams(-1, dp(315)))
+        label("Drag to rotate the wireframe. To measure, tap two visible points. The result uses the mesh's unknown source units. Physical dimensions and uncertainty remain unverified.")
+        val points = mutableListOf<Int>()
+        val status = TextView(this).apply { text = "Choose the first point."; textSize = 16f }
+        val save = Button(this).apply { text = "Keep distance for this SUBJECT"; isAllCaps = false; isEnabled = false }
+        lateinit var wireframe: MeshView
+        wireframe = MeshView(this, preview) { hit ->
+            if (hit == null) {
+                status.text = "Rotate or zoom the mesh until you can tap one point clearly."
+            } else if (hit in points) {
+                status.text = "Choose a different point."
+            } else {
+                if (points.size == 2) points.clear()
+                points.add(hit)
+                wireframe.mark(points)
+                save.isEnabled = false
+                status.text = if (points.size == 1) "Point ${hit + 1} selected. Choose the second point." else {
+                    val distance = runCatching { preview.distance(points[0], points[1]) }.getOrNull()
+                    save.isEnabled = distance != null
+                    distance?.let { "Vertices ${it.firstIndex + 1} and ${it.secondIndex + 1} · ${it.sourceDistance} source units" }
+                        ?: "These vertices have the same position. Choose two different points."
+                }
+            }
+        }
+        body.addView(wireframe, LinearLayout.LayoutParams(-1, dp(315)))
+        val zoom = CheckBox(this).apply {
+            text = "Zoom in"
+            setOnCheckedChangeListener { _, checked -> wireframe.zoom(checked) }
+        }
+        body.addView(zoom)
+        body.addView(status)
+        body.addView(save)
+        save.setOnClickListener {
+            guarded {
+                val distance = preview.distance(points[0], points[1])
+                store.addMeshDistance(project, mesh, distance)
+                showDistance(mesh, distance)
+            }
+        }
+        button("Open saved distances") {
+            val distances = store.meshDistances(project, mesh)
+            if (distances.isEmpty()) {
+                AlertDialog.Builder(this).setTitle("No saved distances")
+                    .setMessage("Tap two points and choose Keep distance for this SUBJECT.")
+                    .setPositiveButton("OK", null).show()
+            } else AlertDialog.Builder(this).setTitle("Saved mesh distances")
+                .setItems(distances.map { "Vertices ${it.firstIndex + 1} and ${it.secondIndex + 1}" }.toTypedArray()) { _, index ->
+                    showDistance(mesh, distances[index])
+                }.show()
+        }
         button("Back to scan options") { home() }
+    }
+
+    private fun showDistance(mesh: ProjectStore.Mesh, distance: MeshDistance) {
+        AlertDialog.Builder(this).setTitle("Saved mesh distance")
+            .setMessage("${distance.sourceDistance} source units. Physical scale and uncertainty are unverified.")
+            .setNegativeButton("Close", null)
+            .setNeutralButton("Save As CSV") { _, _ -> guarded { chooseDistanceFile(mesh, distance, SAVE_DISTANCE_CSV) } }
+            .setPositiveButton("Save As JSON") { _, _ -> guarded { chooseDistanceFile(mesh, distance, SAVE_DISTANCE_JSON) } }
+            .show()
+    }
+
+    private fun chooseDistanceFile(mesh: ProjectStore.Mesh, distance: MeshDistance, format: Int) {
+        val json = format == SAVE_DISTANCE_JSON
+        pendingExport = Bundle().apply {
+            putString("sha256", mesh.sha256)
+            putString("format", mesh.format.name)
+            putInt("first", distance.firstIndex)
+            putInt("second", distance.secondIndex)
+        }
+        val preferences = getSharedPreferences("workspace", MODE_PRIVATE)
+        @Suppress("DEPRECATION")
+        startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+            .setType(if (json) "application/json" else "text/csv")
+            .putExtra(Intent.EXTRA_TITLE, "DST${mesh.sha256.take(5)}.${if (json) "json" else "csv"}").apply {
+                preferences.getString("exportFolder:$project", null)?.let {
+                    putExtra(DocumentsContract.EXTRA_INITIAL_URI, Uri.parse(it))
+                }
+            }, format)
     }
 
     private fun <T> background(message: String, work: () -> T, success: (T) -> Unit) {
@@ -270,12 +370,21 @@ class ScanAcquisitionActivity : Activity() {
     private companion object {
         const val CAPTURE = 31
         const val OPEN_MESH = 32
+        const val SAVE_DISTANCE_JSON = 33
+        const val SAVE_DISTANCE_CSV = 34
     }
 }
 
-private class MeshView(context: Context, private val mesh: MeshPreview) : View(context) {
+private class MeshView(context: Context, private val mesh: MeshPreview,
+    private val select: (Int?) -> Unit) : View(context) {
     private var azimuth = 0.0
     private var elevation = 0.0
+    private var zoom = 1.0
+    private var downX = 0f
+    private var downY = 0f
+    private var dragging = false
+    private var marked = emptyList<Int>()
+    private val slop = android.view.ViewConfiguration.get(context).scaledTouchSlop
     private var previousX = 0f
     private var previousY = 0f
     private val projected = FloatArray(mesh.lines.size / 3 * 2)
@@ -283,9 +392,19 @@ private class MeshView(context: Context, private val mesh: MeshPreview) : View(c
 
     init { contentDescription = "Rotatable wireframe preview of the imported geometry" }
 
+    fun mark(points: List<Int>) {
+        marked = points.toList()
+        invalidate()
+    }
+
+    fun zoom(enabled: Boolean) {
+        zoom = if (enabled) 2.1 else 1.0
+        invalidate()
+    }
+
     override fun onDraw(canvas: Canvas) {
         canvas.drawColor(Color.rgb(26, 30, 36))
-        val scale = minOf(width, height) * 0.56
+        val scale = minOf(width, height) * 0.56 * zoom
         val cy = cos(azimuth)
         val sy = sin(azimuth)
         val cx = cos(elevation)
@@ -298,22 +417,53 @@ private class MeshView(context: Context, private val mesh: MeshPreview) : View(c
             projected[out++] = (width / 2.0 + (x * cy + z * sy) * scale).toFloat()
             projected[out++] = (height / 2.0 - (y * cx + (z * cy - x * sy) * sx) * scale).toFloat()
         }
+        paint.color = Color.CYAN
         canvas.drawLines(projected, paint)
+        paint.color = Color.YELLOW
+        for (point in marked) {
+            val endpoint = mesh.endpoints.indexOf(point)
+            if (endpoint >= 0) canvas.drawCircle(projected[endpoint * 2], projected[endpoint * 2 + 1], 7f, paint)
+        }
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> parent.requestDisallowInterceptTouchEvent(true)
-            MotionEvent.ACTION_MOVE -> {
-                azimuth += (event.x - previousX) / 150.0
-                elevation += (event.y - previousY) / 150.0
-                invalidate()
+            MotionEvent.ACTION_DOWN -> {
+                parent.requestDisallowInterceptTouchEvent(true)
+                downX = event.x
+                downY = event.y
+                dragging = false
             }
-            MotionEvent.ACTION_UP -> performClick()
+            MotionEvent.ACTION_MOVE -> {
+                if (!dragging && kotlin.math.hypot(event.x - downX, event.y - downY) > slop) dragging = true
+                if (dragging) {
+                    azimuth += (event.x - previousX) / 150.0
+                    elevation += (event.y - previousY) / 150.0
+                    invalidate()
+                }
+            }
+            MotionEvent.ACTION_UP -> if (!dragging) {
+                select(pickPoint(event.x, event.y))
+                performClick()
+            }
         }
         previousX = event.x
         previousY = event.y
         return true
+    }
+
+    private fun pickPoint(x: Float, y: Float): Int? {
+        val hits = mutableMapOf<Int, Float>()
+        val radius = 17 * resources.displayMetrics.density
+        for (index in mesh.endpoints.indices) {
+            val distance = kotlin.math.hypot(projected[index * 2] - x, projected[index * 2 + 1] - y)
+            if (distance <= radius) hits[mesh.endpoints[index]] = distance
+        }
+        val ordered = hits.entries.sortedBy { it.value }
+        val nearest = ordered.firstOrNull() ?: return null
+        val next = ordered.getOrNull(1)
+        if (next != null && next.value - nearest.value < 4 * resources.displayMetrics.density) return null
+        return nearest.key
     }
 
     override fun performClick(): Boolean = super.performClick()

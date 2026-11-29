@@ -30,6 +30,7 @@ end_header
         assertArrayEquals(standard.lines, relative.lines, 0.0)
         assertEquals(-0.5, standard.lines[0], 0.0)
         assertEquals(0.5, standard.lines[3], 0.0)
+        assertEquals(100.0, standard.sourcePoints.getValue(0).distanceFrom(standard.sourcePoints.getValue(1)), 0.0)
     }
 
     @Test fun plyEncodingsMatchObjGeometryAndRejectTruncation() {
@@ -54,6 +55,14 @@ end_header
         }
         val invalidPly = "ply\nformat ascii 1.0\n${propertyLayout}0 0 0\n100 0 0\n0 100 0\n3 0 1 -1\n"
         assertTrue(runCatching { ply(invalidPly.toByteArray()) }.isFailure)
+    }
+
+    @Test fun archivedVertexCanBeReadOutsidePreviewSample() {
+        val source = vertices + "v 0 0 10\nf 1 2 3"
+        val preview = RawMesh.read(source.byteInputStream(), MeshFormat.OBJ, setOf(3))
+        assertEquals(10.0, preview.sourcePoints.getValue(3).z, 0.0)
+        assertTrue(3 !in preview.endpoints)
+        assertTrue(runCatching { RawMesh.read(source.byteInputStream(), MeshFormat.OBJ, setOf(4)) }.isFailure)
     }
 
     @Test fun largeSeededSurfaceUsesBoundedPreview() {

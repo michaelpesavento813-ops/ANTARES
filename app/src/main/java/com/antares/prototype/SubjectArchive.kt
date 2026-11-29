@@ -52,10 +52,20 @@ internal class SubjectArchive(private val context: Context) {
             }
             val meshes = db.meshes(project)
             for (mesh in meshes) files[meshName(mesh)] = MeshFiles(context).file(project, mesh)
-            val version = if (meshes.isNotEmpty()) 3 else if (metric.isNotEmpty()) 2 else 1
+            val distances = meshes.associateWith { db.meshDistances(project, it) }
+            val version = when {
+                distances.values.any { it.isNotEmpty() } -> 4
+                meshes.isNotEmpty() -> 3
+                metric.isNotEmpty() -> 2
+                else -> 1
+            }
             val manifest = JSONObject().put("format", "antares-subject").put("version", version)
-            if (version == 3) manifest.put("meshes", JSONArray(meshes.map { mesh ->
-                JSONObject().put("sha256", mesh.sha256).put("format", mesh.format.name).put("label", mesh.label)
+            if (version >= 3) manifest.put("meshes", JSONArray(meshes.map { mesh ->
+                JSONObject().put("sha256", mesh.sha256).put("format", mesh.format.name).put("label", mesh.label).apply {
+                    if (version >= 4) put("distances", JSONArray(distances.getValue(mesh).map { distance ->
+                        JSONArray(listOf(distance.firstIndex, distance.secondIndex))
+                    }))
+                }
             }))
             manifest
                 .put("subject", subject.name).put("tasks", JSONArray(rows.map { encode(it) }))
@@ -108,12 +118,12 @@ internal class SubjectArchive(private val context: Context) {
                 copyBounded(zip, first, 32L * 1024 * 1024)
                 val record = JSONObject(first.toString(Charsets.UTF_8.name()))
                 val version = record.getInt("version")
-                check(record.getString("format") == "antares-subject" && version in 1..3)
+                check(record.getString("format") == "antares-subject" && version in 1..4)
                 val files = record.getJSONObject("files")
                 val permitted = files.keys().asSequence().toSet()
                 require(permitted.size <= 100_000 &&
                     permitted.all { FILE_NAME.matches(it) || (version >= 2 && METRIC_FILE.matches(it)) ||
-                        (version == 3 && MESH_FILE.matches(it)) }) {
+                        (version >= 3 && MESH_FILE.matches(it)) }) {
                     "Invalid backup entries"
                 }
                 val seen = mutableSetOf<String>()
@@ -145,7 +155,9 @@ internal class SubjectArchive(private val context: Context) {
         val records = List(rows.length()) { decode(rows.getJSONObject(it)) }
         require(records.map { it.id }.distinct().size == records.size)
         require(records.all { it.status in setOf("done", "failed") && it.kind in KINDS })
-        val meshRows = if (manifest.getInt("version") == 3) manifest.getJSONArray("meshes") else JSONArray()
+        val version = manifest.getInt("version")
+        val meshRows = if (version >= 3) manifest.getJSONArray("meshes") else JSONArray()
+        require(meshRows.length() <= 100_000)
         val meshes = List(meshRows.length()) { index ->
             val mesh = meshRows.getJSONObject(index)
             ProjectStore.Mesh(mesh.getString("sha256"), MeshFormat.valueOf(mesh.getString("format")), mesh.getString("label"))
@@ -250,7 +262,22 @@ internal class SubjectArchive(private val context: Context) {
                     check(store.importMetric(id, evidence))
                 }
                 val meshFiles = MeshFiles(context)
-                for (mesh in meshes) meshFiles.install(store, id, mesh, File(directory, meshName(mesh)))
+                for ((index, mesh) in meshes.withIndex()) {
+                    val distances = if (version >= 4) meshRows.getJSONObject(index).getJSONArray("distances") else JSONArray()
+                    require(distances.length() <= 100_000) { "Too many mesh distances in the backup" }
+                    val pairs = List(distances.length()) {
+                        val pair = distances.getJSONArray(it)
+                        require(pair.length() == 2) { "Invalid mesh distance in the backup" }
+                        val first = pair.get(0) as? Int ?: error("Invalid first vertex in the backup")
+                        val second = pair.get(1) as? Int ?: error("Invalid second vertex in the backup")
+                        require(first >= 0 && second >= 0 && first != second) { "Invalid vertex pair in the backup" }
+                        first to second
+                    }
+                    require(pairs.toSet().size == pairs.size) { "Duplicate distances in the backup" }
+                    val requested = pairs.flatMap { listOf(it.first, it.second) }.toSet()
+                    val preview = meshFiles.install(store, id, mesh, File(directory, meshName(mesh)), requested)
+                    for ((first, second) in pairs) store.addMeshDistance(id, mesh, preview.distance(first, second))
+                }
                 database.setTransactionSuccessful()
                 return id
             } catch (error: Exception) {

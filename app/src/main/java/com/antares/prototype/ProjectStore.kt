@@ -7,7 +7,7 @@ import android.database.sqlite.SQLiteOpenHelper
 import java.util.Locale
 
 internal class ProjectStore(context: Context) :
-    SQLiteOpenHelper(context, "antares.db", null, 3) {
+    SQLiteOpenHelper(context, "antares.db", null, 4) {
 
     init { setWriteAheadLoggingEnabled(true) }
 
@@ -44,13 +44,15 @@ internal class ProjectStore(context: Context) :
         db.execSQL("CREATE INDEX project_tasks ON task(project_id, id)")
         createMetricTable(db)
         createMeshTable(db)
+        createMeshDistanceTable(db)
         db.execSQL("INSERT INTO project(name) VALUES ('My photos')")
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        require(oldVersion in 1..2 && newVersion == 3) { "Unsupported database migration" }
+        require(oldVersion in 1..3 && newVersion == 4) { "Unsupported database migration" }
         if (oldVersion == 1) createMetricTable(db)
-        createMeshTable(db)
+        if (oldVersion < 3) createMeshTable(db)
+        createMeshDistanceTable(db)
     }
 
     private fun createMetricTable(db: SQLiteDatabase) {
@@ -97,6 +99,50 @@ internal class ProjectStore(context: Context) :
             put("format", mesh.format.name)
             put("label", mesh.label)
         }, SQLiteDatabase.CONFLICT_IGNORE) != -1L
+
+    private fun createMeshDistanceTable(db: SQLiteDatabase) {
+        db.execSQL("""
+            CREATE TABLE mesh_distance(
+                project_id INTEGER NOT NULL,
+                sha256 TEXT NOT NULL,
+                format TEXT NOT NULL,
+                first_index INTEGER NOT NULL,
+                second_index INTEGER NOT NULL,
+                first_x REAL NOT NULL, first_y REAL NOT NULL, first_z REAL NOT NULL,
+                second_x REAL NOT NULL, second_y REAL NOT NULL, second_z REAL NOT NULL,
+                FOREIGN KEY(project_id, sha256, format) REFERENCES raw_mesh(project_id, sha256, format) ON DELETE CASCADE,
+                PRIMARY KEY(project_id, sha256, format, first_index, second_index)
+            )
+        """.trimIndent())
+    }
+
+    fun meshDistances(project: Long, mesh: Mesh): List<MeshDistance> = readableDatabase.rawQuery(
+        "SELECT first_index,second_index,first_x,first_y,first_z,second_x,second_y,second_z FROM mesh_distance " +
+            "WHERE project_id=? AND sha256=? AND format=? ORDER BY first_index,second_index",
+        arrayOf(project.toString(), mesh.sha256, mesh.format.name)
+    ).use {
+        buildList {
+            while (it.moveToNext()) add(MeshDistance(it.getInt(0), it.getInt(1),
+                MeshPoint(it.getDouble(2), it.getDouble(3), it.getDouble(4)),
+                MeshPoint(it.getDouble(5), it.getDouble(6), it.getDouble(7))))
+        }
+    }
+
+    fun addMeshDistance(project: Long, mesh: Mesh, distance: MeshDistance) {
+        writableDatabase.insertWithOnConflict("mesh_distance", null, ContentValues().apply {
+            put("project_id", project)
+            put("sha256", mesh.sha256)
+            put("format", mesh.format.name)
+            put("first_index", distance.firstIndex)
+            put("second_index", distance.secondIndex)
+            put("first_x", distance.first.x)
+            put("first_y", distance.first.y)
+            put("first_z", distance.first.z)
+            put("second_x", distance.second.x)
+            put("second_y", distance.second.y)
+            put("second_z", distance.second.z)
+        }, SQLiteDatabase.CONFLICT_IGNORE)
+    }
 
     fun captureTask(project: Long, uri: String): Task? = tasks(
         "WHERE project_id=? AND kind='import' AND input=? ORDER BY id DESC LIMIT 1",

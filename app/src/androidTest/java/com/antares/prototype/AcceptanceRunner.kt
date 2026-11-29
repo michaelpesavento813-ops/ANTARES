@@ -300,17 +300,20 @@ class AcceptanceRunner : Instrumentation() {
                 check(id == store.keepCapture(project, cameraUri.toString(), "Scan photo · Straight ahead"))
                 id
             }
-            check(await(cameraTask).hash == sha(portraitBytes) && !capture.exists())
+            check(await(cameraTask).hash == sha(portraitBytes))
+            val captureCleanupDeadline = SystemClock.elapsedRealtime() + 5_000
+            while (capture.exists() && SystemClock.elapsedRealtime() < captureCleanupDeadline) SystemClock.sleep(20)
+            check(!capture.exists())
             ProjectStore(targetContext).use { store ->
                 check(store.meshes(project) == listOf(mesh) && store.meshes(independent).isEmpty())
                 SQLiteDatabase.create(null).use { legacy ->
                     legacy.execSQL("CREATE TABLE project(id INTEGER PRIMARY KEY, name TEXT)")
                     legacy.execSQL("INSERT INTO project VALUES (8, 'Legacy subject')")
-                    store.onUpgrade(legacy, 1, 3)
+                    store.onUpgrade(legacy, 1, 4)
                     legacy.rawQuery("SELECT name FROM project WHERE id=8", null).use { rows ->
                         check(rows.moveToFirst() && rows.getString(0) == "Legacy subject")
                     }
-                    for (table in listOf("metric_evidence", "raw_mesh")) {
+                    for (table in listOf("metric_evidence", "raw_mesh", "mesh_distance")) {
                         legacy.rawQuery("SELECT count(*) FROM $table", null).use { rows ->
                             check(rows.moveToFirst() && rows.getInt(0) == 0)
                         }
@@ -320,7 +323,7 @@ class AcceptanceRunner : Instrumentation() {
                     legacy.execSQL("CREATE TABLE project(id INTEGER PRIMARY KEY, name TEXT)")
                     legacy.execSQL("CREATE TABLE metric_evidence(marker TEXT)")
                     legacy.execSQL("INSERT INTO metric_evidence VALUES ('keep me')")
-                    store.onUpgrade(legacy, 2, 3)
+                    store.onUpgrade(legacy, 2, 4)
                     legacy.rawQuery("SELECT marker FROM metric_evidence", null).use { rows ->
                         check(rows.moveToFirst() && rows.getString(0) == "keep me")
                     }
@@ -367,6 +370,38 @@ class AcceptanceRunner : Instrumentation() {
                 check(store.metricEvidence(restoredLegacy).isEmpty())
                 store.deleteProject(restoredLegacy)
             }
+            val priorMeshArchive = doc("ant_mesh_no_distance.zip", "application/zip")
+            archive.backup(project, priorMeshArchive)
+            val priorMeshSubject = archive.restore(priorMeshArchive)
+            val meshPreview = meshFiles.preview(project, mesh)
+            val distance = meshPreview.distance(0, 1)
+            check(distance.sourceDistance == 1.0)
+            ProjectStore(targetContext).use { subjects ->
+                check(subjects.meshes(priorMeshSubject) == listOf(mesh))
+                check(subjects.meshDistances(priorMeshSubject, mesh).isEmpty())
+                subjects.deleteProject(priorMeshSubject)
+                meshFiles.deleteSubject(priorMeshSubject)
+                subjects.addMeshDistance(project, mesh, distance)
+                subjects.addMeshDistance(project, mesh, distance)
+                check(subjects.meshDistances(project, mesh) == listOf(distance))
+                check(subjects.meshDistances(independent, mesh).isEmpty())
+            }
+            val distanceJson = distance.json(mesh)
+            check(distanceJson.getDouble("distance_source_units") == 1.0)
+            check(distanceJson.getString("source_units") == "unknown")
+            check(distanceJson.getString("calibration_status") == "unverified")
+            check(distanceJson.getString("physical_validation") == "unverified")
+            check(distanceJson.isNull("uncertainty_source_units"))
+            check(runCatching { MetricEvidence.decode(distanceJson.toString().toByteArray()) }.isFailure)
+            val distanceJsonTarget = doc("distance.json", "application/json")
+            val distanceCsvTarget = doc("distance.csv", "text/csv")
+            val distanceJsonBytes = distanceJson.toString().toByteArray()
+            val distanceCsvBytes = distance.csv(mesh).toByteArray()
+            saveMeshDistance(targetContext, distanceJsonTarget, distanceJsonBytes)
+            saveMeshDistance(targetContext, distanceCsvTarget, distanceCsvBytes)
+            check(read(distanceJsonTarget).contentEquals(distanceJsonBytes))
+            check(read(distanceCsvTarget).contentEquals(distanceCsvBytes))
+            check(runCatching { saveMeshDistance(targetContext, occupied, distanceCsvBytes) }.isFailure)
             archive.backup(project, backupTarget)
             val archiveBytes = read(backupTarget)
             resolver.openOutputStream(brokenTarget, "wt")!!.use { it.write(archiveBytes, 0, archiveBytes.size / 2) }
@@ -380,6 +415,7 @@ class AcceptanceRunner : Instrumentation() {
             ProjectStore(targetContext).use { subjects ->
                 check(subjects.metricEvidence(project) == subjects.metricEvidence(restored))
                 check(subjects.meshes(restored) == listOf(mesh))
+                check(subjects.meshDistances(restored, mesh) == listOf(distance))
                 check(meshFiles.file(restored, mesh).readBytes().contentEquals(meshBytes))
                 check(meshFiles.preview(restored, mesh).vertices == 3)
                 check(subjects.metricBytes(restored, plan.sha256)?.contentEquals(planBytes) == true)
@@ -411,12 +447,13 @@ class AcceptanceRunner : Instrumentation() {
                 subjects.fail(pending, "Cancelled")
                 subjects.deleteProject(project)
                 check(subjects.projects().none { it.id == project })
+                check(subjects.meshDistances(project, mesh).isEmpty())
                 check(subjects.metricEvidence(project).isEmpty() && subjects.metricEvidence(restored).size == 2)
                 check(subjects.photos(restored).isNotEmpty() && subjects.projects().any { it.id == independent })
             }
             check(read(source).contentEquals(bytes) && read(portrait).contentEquals(portraitBytes))
             check(read(planUri).contentEquals(planBytes) && read(meshUri).contentEquals(meshBytes))
-            report.putString("stream", "\nPASS: Android 15 import, malformed isolation, exact match, no-face and 478-point inference, batch JSON/CSV/PNG readback, partial export recovery, occupied destination rejection, reopened queue, and 12 idle handoffs. Five backgrounds, native cutout, mask brushes, mask reuse, and signed age controls passed. Subject creation, rename, isolation, verified backup, truncated restore rollback, remapped restore and pending-delete rejection passed. Metric JSON import, incompatible evidence rejection, legacy migration, scoped persistence and byte-exact backup/restore passed. Native scan intake routing, camera URI import, and mesh validation, scope, and backup passed. Four workflow routes, cancellation, region-limited edits, two-face and 16-face isolation checks, and two-reference composite passed. Max normalized coordinate drift $maxDelta. Duration ${SystemClock.elapsedRealtime() - checkStarted} ms.\n")
+            report.putString("stream", "\nPASS: Android 15 import, malformed isolation, exact match, no-face and 478-point inference, batch JSON/CSV/PNG readback, partial export recovery, occupied destination rejection, reopened queue, and 12 idle handoffs. Five backgrounds, native cutout, mask brushes, mask reuse, and signed age controls passed. Subject creation, rename, isolation, verified backup, truncated restore rollback, remapped restore and pending-delete rejection passed. Metric JSON import, incompatible evidence rejection, legacy migration, scoped persistence and byte-exact backup/restore passed. Native scan intake routing, camera URI import, mesh validation, scoping, source-unit measurement, JSON and CSV readback, and backup passed. Four workflow routes, cancellation, region-limited edits, two-face and 16-face isolation checks, and two-reference composite passed. Max normalized coordinate drift $maxDelta. Duration ${SystemClock.elapsedRealtime() - checkStarted} ms.\n")
             finish(Activity.RESULT_OK, report)
         } catch (error: Throwable) {
             report.putString("stream", "\nFAIL: ${error.stackTraceToString()}\n")

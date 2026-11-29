@@ -44,11 +44,12 @@ internal class MeshFiles(private val context: Context) {
         source.inputStream().use { RawMesh.read(it, mesh.format) }
     }
 
-    fun install(store: ProjectStore, project: Long, mesh: ProjectStore.Mesh, staged: File) {
+    fun install(store: ProjectStore, project: Long, mesh: ProjectStore.Mesh, staged: File,
+        requested: Set<Int> = emptySet()): MeshPreview {
         require(mesh.label.isNotBlank() && mesh.label.length <= 180) { "Invalid mesh label" }
         require(staged.length() in 1..RawMesh.MAX_BYTES) { "Invalid mesh file size" }
         check(staged.inputStream().use { digest(it, RawMesh.MAX_BYTES) } == mesh.sha256) { "Mesh failed checksum verification" }
-        staged.inputStream().use { RawMesh.read(it, mesh.format) }
+        val preview = staged.inputStream().use { RawMesh.read(it, mesh.format, requested) }
         val target = file(project, mesh)
         if (target.isFile) {
             check(target.inputStream().use { digest(it, RawMesh.MAX_BYTES) } == mesh.sha256) { "Saved mesh failed checksum verification" }
@@ -57,6 +58,7 @@ internal class MeshFiles(private val context: Context) {
             atomic(target) { output -> staged.inputStream().use { it.copyTo(output) } }
         }
         store.addMesh(project, mesh)
+        return preview
     }
 
     fun deleteSubject(project: Long) {

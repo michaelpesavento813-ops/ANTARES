@@ -8,8 +8,15 @@ internal enum class MeshFormat(val extension: String) { OBJ("obj"), PLY("ply") }
 internal data class MeshPreview(
     val vertices: Int,
     val faces: Int,
-    val lines: DoubleArray
+    val lines: DoubleArray,
+    val endpoints: IntArray,
+    val sourcePoints: Map<Int, MeshPoint>
 )
+
+internal data class MeshPoint(val x: Double, val y: Double, val z: Double) {
+    fun distanceFrom(other: MeshPoint): Double =
+        Math.hypot(Math.hypot(x - other.x, y - other.y), z - other.z)
+}
 
 internal object RawMesh {
     const val MAX_BYTES = 48L * 1024 * 1024
@@ -18,11 +25,11 @@ internal object RawMesh {
     private const val MAX_LINE = 16_384
     private const val PREVIEW_FACES = 1_500
 
-    fun read(source: InputStream, format: MeshFormat): MeshPreview {
+    fun read(source: InputStream, format: MeshFormat, requested: Set<Int> = emptySet()): MeshPreview {
         val input = BufferedInputStream(source, 64 * 1024)
         return when (format) {
-            MeshFormat.OBJ -> readObj(input)
-            MeshFormat.PLY -> readPly(input)
+            MeshFormat.OBJ -> readObj(input, requested)
+            MeshFormat.PLY -> readPly(input, requested)
         }
     }
 
@@ -66,25 +73,36 @@ internal object RawMesh {
             }
         }
 
-        fun result(): MeshPreview {
+        fun result(requested: Set<Int>): MeshPreview {
             require(vertices >= 3 && faces > 0) { "Choose a surface mesh containing vertices and faces" }
             val span = low.indices.maxOf { high[it] - low[it] }
             require(span > 0) { "Mesh has zero extent" }
-            val lines = DoubleArray(sample.sumOf { it.size } * 6)
+            val segments = sample.sumOf { it.size }
+            val step = ((segments + 15_999) / 16_000).coerceAtLeast(1)
+            val displayed = (segments + step - 1) / step
+            val lines = DoubleArray(displayed * 6)
+            val endpoints = IntArray(displayed * 2)
+            fun point(index: Int) = MeshPoint(points[index * 3], points[index * 3 + 1], points[index * 3 + 2])
+            require(requested.all { it in 0 until vertices }) { "Saved distance references a missing vertex" }
+            val sourcePoints = requested.associateWithTo(mutableMapOf(), ::point)
             var offset = 0
+            var segment = 0
             for (face in sample) for (edge in face.indices) {
+                if (segment++ % step != 0) continue
                 for (vertex in intArrayOf(face[edge], face[(edge + 1) % face.size])) {
+                    endpoints[offset / 3] = vertex
+                    sourcePoints.getOrPut(vertex) { point(vertex) }
                     for (axis in 0..2) {
                         lines[offset++] = (points[vertex * 3 + axis] - low[axis]) / span -
                             ((high[axis] - low[axis]) / span) / 2
                     }
                 }
             }
-            return MeshPreview(vertices, faces, lines)
+            return MeshPreview(vertices, faces, lines, endpoints, sourcePoints)
         }
     }
 
-    private fun readObj(input: InputStream): MeshPreview {
+    private fun readObj(input: InputStream, requested: Set<Int>): MeshPreview {
         val mesh = Surface()
         while (true) {
             val line = line(input) ?: break
@@ -106,7 +124,7 @@ internal object RawMesh {
                 else -> error("Unsupported OBJ statement: ${row[0].take(24)}")
             }
         }
-        return mesh.result()
+        return mesh.result(requested)
     }
 
     private enum class Scalar(val bytes: Int) {
@@ -149,7 +167,7 @@ internal object RawMesh {
 
     private data class Property(val name: String, val value: Scalar, val count: Scalar? = null)
 
-    private fun readPly(input: InputStream): MeshPreview {
+    private fun readPly(input: InputStream, requested: Set<Int>): MeshPreview {
         require(line(input) == "ply") { "Invalid PLY signature" }
         val format = fields(line(input) ?: error("Missing PLY format"))
         require(format.size == 3 && format[0] == "format" && format[2] == "1.0") { "Use a PLY 1.0 file" }
@@ -220,7 +238,7 @@ internal object RawMesh {
         require(if (ascii) generateSequence { line(input) }.all { it.isBlank() } else input.read() == -1) {
             "Unexpected data after PLY faces"
         }
-        return mesh.result()
+        return mesh.result(requested)
     }
 
     private class Values(private val input: InputStream, ascii: Boolean, private val littleEndian: Boolean) {

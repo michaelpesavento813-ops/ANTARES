@@ -47,7 +47,7 @@ Prefer high-quality, minimally distorted evidence. Reduce confidence or withhold
 | **A — Photographic Reconstruction** | Accept existing photos and reconstruct relative facial geometry and estimated 3D proportions. Label uncalibrated outputs as estimates in the UI and exports. Physical dimensions may be represented as independently validated only after the relevant calibrated validation has passed. |
 | **B — Calibrated Precision Reconstruction** | Guide acquisition using known physical dimensions, calibrated camera parameters, validated depth information, or other suitable metric references. Support import of suitable externally acquired calibration and scans when the Android device cannot achieve the required accuracy independently. Validate against Section 2 before reporting physical qualification. |
 
-The current 478-landmark output is a component of Mode A. Full photographic 3D reconstruction and Mode B remain open.
+The current guided photo capture and 478-landmark output are components of Mode A. Raw OBJ/PLY provides a separate path for scanner surfaces. Full photographic 3D reconstruction and Mode B remain open.
 
 ## 5. Persistent master facial geometry
 
@@ -84,7 +84,7 @@ Treat makeup, hair color, hairstyle, expression, clothing, and accessories as te
 | Gate | Required evidence | Current state |
 | --- | --- | --- |
 | Estimate labeling | Single-photo and batch exports retain uncalibrated provenance without physical units | Covered by the estimate-labeling regression on this branch |
-| Acquisition and calibration | Guided capture and externally acquired data import, scale provenance and independent reference fixtures with stated uncertainty | The [metric evidence path](METRIC_EVIDENCE_PROTOCOL.md) imports external measurement JSON into an Android SUBJECT. The local comparator evaluates all 17 numerical limits. Guided capture, raw scanner or mesh import, independent reference data and physical review remain open |
+| Acquisition and calibration | Guided capture and externally acquired data import, scale provenance and independent reference fixtures with stated uncertainty | The [native intake](NATIVE_SCAN_INTAKE.md) accepts guided photographs and raw OBJ/PLY. It derives source-unit distances from selected mesh vertices without prepared measurement JSON. The [metric evidence path](METRIC_EVIDENCE_PROTOCOL.md) and local comparator still require separate calibrated evidence to evaluate the 17 limits. Independent reference data and physical review remain open |
 | Reconstruction and master | Multi-view reconciliation, conflict review, versioning, and before/after comparisons of locked geometry | Open |
 | Anatomical textures | SUBJECT isolation, source and revision recovery, mirrored and ambiguous inputs, artwork fidelity and calibrated placement | Open |
 | Rendering | Cross-pose geometry preservation, texture placement and occlusion, appearance-only edits and authorized derivatives | Open |
