@@ -55,6 +55,32 @@ Example candidate fragment:
 
 For the second packet, set the role to `reference`, use the independent acquisition, and supply the corresponding reference measurements and their own uncertainty bounds. Supported registrations are `native_frame` and `rigid`. Per-sample uncertainty values are nonnegative absolute bounds in millimeters, defined by the documented methods. When a value or a defensible bound is unavailable, leave that sample out of the packet. A zero bound needs explicit justification in the evidence.
 
+## Register evidence when frames differ
+
+When an external calibration provides a rigid transform, use the registration helper to express a native-frame packet in the common frame. The source and destination plans must be identical except for `frame_id`. The transform maps a source point to the destination by applying the quaternion rotation and then adding a translation in millimeters. It preserves handedness, shape and scale. The alignment samples must be recorded separately from the evaluation samples. The helper checks declared IDs and structure. The underlying fit and alignment procedure still require independent review.
+
+Example transform:
+
+```json
+{
+  "schema": "antares-6x-rigid-transform-v1",
+  "subject_id": "synthetic",
+  "source_frame": "scanner-frame",
+  "destination_frame": "calibrated-frame-v1",
+  "registration_record_id": "independent-alignment-v1",
+  "alignment_sample_ids": ["alignment-marker-a", "alignment-marker-b", "alignment-marker-c"],
+  "quaternion_wxyz": [1, 0, 0, 1],
+  "translation_mm": [10, 20, 30],
+  "uncertainty_mm": 0.2
+}
+```
+
+```sh
+python3 -m tools.register_metric_evidence source-plan.json plan.json native-candidate.json transform.json > candidate.json
+```
+
+The output links to the original packet, source plan and transform by SHA-256. It retains acquisition identity and adds the registration bound and JSON rounding allowance to the resulting point uncertainties. Scalar distances are invariant under rigid alignment and receive only a rounding allowance if needed. Preserve the original packet and transform alongside the derivative.
+
 ## Evaluate and review
 
 ```sh

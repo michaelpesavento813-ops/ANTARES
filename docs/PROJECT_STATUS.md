@@ -44,3 +44,5 @@
 - The [6X metric acceptance protocol](METRIC_EVIDENCE_PROTOCOL.md) and local comparator now evaluate predeclared matched distances and 3D points against independently supplied reference evidence. Synthetic regressions exercise boundaries, uncertainty, missing samples, incompatible inputs, and CLI output. Real calibrated evidence is needed for physical qualification. The comparator runs outside the Android app.
 
 - Android 0.7 development adds the SUBJECT-scoped 6X measurement JSON inbox and verified archive copies of the original bytes. Native acquisition, model/mesh import, master promotion and physical qualification remain open.
+
+- The local registration helper applies externally established rotation and translation to matched measurement packets without introducing scale or reflection. It preserves source hashes, excludes named evaluation samples as alignment anchors, and carries uncertainty forward. A real common-frame calibration is still needed for physical validation.
