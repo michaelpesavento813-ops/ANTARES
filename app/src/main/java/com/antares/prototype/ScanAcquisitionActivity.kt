@@ -146,11 +146,12 @@ class ScanAcquisitionActivity : Activity() {
             pending = file.name
             try {
                 @Suppress("DEPRECATION")
-                startActivityForResult(Intent(MediaStore.ACTION_IMAGE_CAPTURE)
-                    .putExtra(MediaStore.EXTRA_OUTPUT, output)
-                    .setClipData(ClipData.newRawUri("Scan photo", output))
-                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION),
-                    CAPTURE)
+                val intent = Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
+                    putExtra(MediaStore.EXTRA_OUTPUT, output)
+                    clipData = ClipData.newRawUri("Scan photo", output)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                }
+                startActivityForResult(intent, CAPTURE)
             } catch (error: Exception) {
                 file.delete()
                 pending = null
