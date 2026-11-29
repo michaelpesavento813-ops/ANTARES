@@ -49,3 +49,7 @@ Extract `ANTARES-development.apk` and `SHA256SUMS.txt` from the CI artifact. Ins
 For isolation and compositing, choose a two-person photo, confirm one region, refine the cutout and inspect all five backgrounds before rendering. Reopen the completed mask, change backgrounds without rerunning isolation, and save a second result. Back up the SUBJECT, restore it under a new name, and verify that scans, outputs and masks stay associated with the restored subject. Test restart, unexpected process termination, low storage, long sessions, and memory usage separately.
 
 A different existing signing certificate can prevent an update and requires a separately planned migration. Existing data should be backed up before changing installations. Physical SM-A146U acceptance, large stress scenarios, forensic implementation and production signing remain open.
+
+## Addendum 6X estimate-labeling regression
+
+[Android 15 CI run 46216759600](https://github.com/michaelpesavento813-ops/ANTARES/actions/runs/46216759600) verified the exact APK from commit `6005605be45aede903c1677965d05eb813215848`. The suite checked uncalibrated estimate labels on single-photo JSON, selected-region JSON, grouped JSON, and CSV exports. The landmark regression still compares image-normalized and model-relative coordinates. Independently calibrated millimeter accuracy, dense reconstruction, master geometry locking, and persistent anatomical texture mapping are open gates under [Addendum 6X](ADDENDUM_6X_PRECISION_MAPPING.md).

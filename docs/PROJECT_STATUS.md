@@ -38,3 +38,5 @@
 
 - [Precision facial geometry, anatomical mapping and tattoo replication](ADDENDUM_6X_PRECISION_MAPPING.md) defines the mandatory 1 mm and 2 mm physical acceptance targets and the distinction between photographic estimates and calibrated precision.
 - The photographic landmark path exposes only uncalibrated estimates. Independent calibration and metric fixtures, dense multi-reference reconstruction, persistent locked master geometry, and anatomical texture mapping remain open release gates.
+
+- Android 15 CI run [46216759600](https://github.com/michaelpesavento813-ops/ANTARES/actions/runs/46216759600) passed the uncalibrated estimate-labeling regression. Independent physical accuracy qualification remains open.
