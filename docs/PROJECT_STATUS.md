@@ -46,3 +46,10 @@
 - Android 0.7 development adds the SUBJECT-scoped 6X measurement JSON inbox and verified archive copies of the original bytes. Native acquisition, model/mesh import, master promotion and physical qualification remain open.
 
 - The local registration helper applies externally established rotation and translation to matched measurement packets without introducing scale or reflection. It preserves source hashes, excludes named evaluation samples as alignment anchors, and carries uncertainty forward. A real common-frame calibration is still needed for physical validation.
+
+## Addendum 6X calibrated evidence checkpoints
+
+- [Run 46223244253](https://github.com/michaelpesavento813-ops/ANTARES/actions/runs/46223244253) verified the external metric comparator and the existing Android 15 acceptance suite.
+- [Run 46223536356](https://github.com/michaelpesavento813-ops/ANTARES/actions/runs/46223536356) verified 0.7.0-dev measurement JSON import, incompatible packet rejection, schema 1 → 2 migration, SUBJECT isolation, and byte-exact evidence archive restore. Version 1 archives remain readable.
+- [Run 46223840339](https://github.com/michaelpesavento813-ops/ANTARES/actions/runs/46223840339) passed all 14 external Python tests and installed, launched, and ran the Android 15 acceptance suite on the exact development APK from `4896d7bd3fceb6b888fbe082c53a10fdf143d9d5`. The [APK and checksum package](https://github.com/michaelpesavento813-ops/ANTARES/actions/runs/46223840339/artifacts/15295101994) contains the tested candidate. Local CLI smoke testing also exercised rigid registration followed by comparison on synthetic packets, with missing regions keeping the gate open.
+- The [metric evidence protocol](METRIC_EVIDENCE_PROTOCOL.md) specifies plan, evidence, and rigid transform inputs. The verified numerical path consumes externally calibrated measurements. Independent physical review still needs a calibrated candidate, separately acquired ground truth and uncertainty records. Native capture, raw scanner/mesh ingestion, canonical master geometry, tattoo mapping, and Galaxy A14 hardware qualification remain open.
