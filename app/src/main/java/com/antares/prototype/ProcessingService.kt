@@ -30,6 +30,11 @@ import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.Executors
 
+private const val PHOTOGRAPHIC_MAPPING = "photographic_reconstruction"
+private const val ESTIMATED_MEASUREMENT = "estimated"
+private const val UNCALIBRATED = "uncalibrated"
+private const val PHYSICAL_VALIDATION_UNVERIFIED = "unverified"
+
 class ProcessingService : JobService() {
     @Volatile private var active: JobParameters? = null
 
@@ -196,15 +201,23 @@ private class Processor(private val context: Context, private val db: ProjectSto
                 .put("sourceExifOrientation", orientation(file))
                 .put("status", if (points.length() == 0) "no_face" else "detected")
                 .put("landmarkCount", points.length()).put("landmarks", points)
-            if (request != null) record.put("selection", JSONObject(request.encode()))
-                .put("measurement", "estimated")
-                .put("coordinateSystem", "normalized upright source x,y; selected crop model-relative z")
+                .put("mappingMode", PHOTOGRAPHIC_MAPPING)
+                .put("measurement", ESTIMATED_MEASUREMENT)
+                .put("calibrationStatus", UNCALIBRATED)
+                .put("physicalValidation", PHYSICAL_VALIDATION_UNVERIFIED)
+                .put("coordinateSystem", if (region == null) "normalized upright source x,y; whole image model-relative z"
+                    else "normalized upright source x,y; selected crop model-relative z")
                 .put("confidenceStatus", "per-landmark confidence unavailable")
                 .put("settings", JSONObject().put("delegate", "CPU").put("runningMode", "IMAGE")
-                    .put("numFaces", 2).put("runtimeVersion", "1.2.3"))
+                    .put("numFaces", if (region == null) 1 else 2).put("runtimeVersion", "1.2.3"))
+            if (request != null) record.put("selection", JSONObject(request.encode()))
             JSONObject().put("schema", "antares-face-landmarks-v1")
                 .put("model", "mediapipe-face-landmarker-float16-v1")
                 .put("coordinateSystem", "normalized image x,y; model-relative z")
+                .put("mappingMode", PHOTOGRAPHIC_MAPPING)
+                .put("measurement", ESTIMATED_MEASUREMENT)
+                .put("calibrationStatus", UNCALIBRATED)
+                .put("physicalValidation", PHYSICAL_VALIDATION_UNVERIFIED)
                 .put("projectId", task.projectId).put("batchId", task.id)
                 .put("results", JSONArray().put(record))
         } finally {
@@ -213,7 +226,7 @@ private class Processor(private val context: Context, private val db: ProjectSto
         }
         atomic(outputFile(context, task.id, "json")) { it.write(document.toString().toByteArray(Charsets.UTF_8)) }
         val result = document.getJSONArray("results").getJSONObject(0)
-        db.complete(task.id, if (result.getInt("landmarkCount") == 0) "No face detected." else "478 landmarks ready.")
+        db.complete(task.id, if (result.getInt("landmarkCount") == 0) "No face detected." else "478 estimated landmarks ready · uncalibrated.")
     }
 
     private fun createDetector(maxFaces: Int): FaceLandmarker = FaceLandmarker.createFromOptions(
@@ -308,6 +321,10 @@ private class Processor(private val context: Context, private val db: ProjectSto
                 .put("schema", "antares-face-landmarks-v1")
                 .put("model", "mediapipe-face-landmarker-float16-v1")
                 .put("coordinateSystem", "normalized image x,y; model-relative z")
+                .put("mappingMode", PHOTOGRAPHIC_MAPPING)
+                .put("measurement", ESTIMATED_MEASUREMENT)
+                .put("calibrationStatus", UNCALIBRATED)
+                .put("physicalValidation", PHYSICAL_VALIDATION_UNVERIFIED)
                 .put("projectId", task.projectId).put("batchId", task.id).toString().dropLast(1))
             writer.write(",\"results\":[")
             scans(task).forEach { child ->
@@ -318,7 +335,7 @@ private class Processor(private val context: Context, private val db: ProjectSto
             writer.write("]}")
             writer.flush()
         }
-        db.complete(task.id, "Project scan ready · $count photos.")
+        db.complete(task.id, "Uncalibrated project scan ready · $count photos.")
     }
 
     private fun preview(task: ProjectStore.Task) {
@@ -351,7 +368,8 @@ private class Processor(private val context: Context, private val db: ProjectSto
                 val csv = outputFile(context, result.id, "csv")
                 atomic(csv) { stream ->
                     val writer = stream.bufferedWriter(Charsets.UTF_8)
-                    writer.appendLine("batch_id,image_id,filename,status,width,height,landmark_index,x,y,z")
+                    writer.appendLine("batch_id,image_id,filename,status,width,height,landmark_index,x,y,z," +
+                        "mapping_mode,measurement,calibration_status,physical_validation,coordinate_system")
                     scans(result).forEach { child ->
                         val row = scanRecord(child)
                         val points = row.getJSONArray("landmarks")
@@ -361,7 +379,9 @@ private class Processor(private val context: Context, private val db: ProjectSto
                                 result.id, row.getLong("imageId"), row.getString("filename"),
                                 row.getString("status"), row.getInt("width"), row.getInt("height"),
                                 if (point != null) index else null, point?.getDouble("x"),
-                                point?.getDouble("y"), point?.getDouble("z")
+                                point?.getDouble("y"), point?.getDouble("z"),
+                                PHOTOGRAPHIC_MAPPING, ESTIMATED_MEASUREMENT, UNCALIBRATED, PHYSICAL_VALIDATION_UNVERIFIED,
+                                row.optString("coordinateSystem", "normalized upright source x,y; whole image model-relative z")
                             ).joinToString(",") { csvCell(it) })
                         }
                     }

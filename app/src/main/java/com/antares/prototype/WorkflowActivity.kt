@@ -94,6 +94,7 @@ class WorkflowActivity : Activity() {
             return
         }
         subjectTitle.text = "SUBJECT · ${activeSubject.name}"
+        if (workflow == Workflow.SCAN) label("Photographic mapping · uncalibrated landmark estimates", 15f)
         progress = label("Choose the subject before starting.", 16f)
         button("Choose photograph") { pickPhoto() }
         preview = SubjectView(this) { updateStatus() }

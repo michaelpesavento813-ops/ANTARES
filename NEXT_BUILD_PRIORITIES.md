@@ -1,5 +1,7 @@
 # ANTARES — NEXT BUILD PRIORITIES
 
+[Addendum 6X](docs/ADDENDUM_6X_PRECISION_MAPPING.md) adds physical acceptance targets, master geometry protection, and persistent anatomical texture mapping. The requirements below remain release gates.
+
 ## P0 / Requirement 001 — Tattoo Chirality Lock (MANDATORY CORE FEATURE / RELEASE BLOCKER)
 
 **Classification:** Permanent ANTARES core architecture, not a plugin, optional module, or user-toggleable enhancement.

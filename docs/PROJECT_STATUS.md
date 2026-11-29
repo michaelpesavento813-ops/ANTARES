@@ -33,3 +33,8 @@
 - 0.6.0-dev passed Android 15 hosted acceptance in run 45745237393 at commit `dd65e0e93795d0ed4b96bcc9cdf72a3c0f9db462`. APK package artifact 15082344564 contains signature, permission and checksum evidence. See [the test report](TEST_REPORT.md).
 - Android acceptance verified the automatic cutout after fixing single-plane mask handling and disposable bitmap ownership. The same suite verified manual mask editing and reopening, all five background modes, simulated age controls, scoped subject archives, and retained original bytes.
 - Open release gates include physical Galaxy A14 acceptance, broader high-resolution, low-memory and real-crowd tests, fine-edge optical matting, validated age calibration, complete restoration, body mapping and forensic tattoo gates, legacy migration, and retained production signing.
+
+## Addendum 6X
+
+- [Precision facial geometry, anatomical mapping and tattoo replication](ADDENDUM_6X_PRECISION_MAPPING.md) defines the mandatory 1 mm and 2 mm physical acceptance targets and the distinction between photographic estimates and calibrated precision.
+- The photographic landmark path exposes only uncalibrated estimates. Independent calibration and metric fixtures, dense multi-reference reconstruction, persistent locked master geometry, and anatomical texture mapping remain open release gates.

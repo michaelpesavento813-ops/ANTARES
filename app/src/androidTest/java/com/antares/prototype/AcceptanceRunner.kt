@@ -122,6 +122,10 @@ class AcceptanceRunner : Instrumentation() {
             val record = json.getJSONArray("results").getJSONObject(0)
             val csv = read(csvTarget).decodeToString()
             check(json.getLong("batchId") == scan)
+            verifyPhotographicEstimate(json)
+            verifyPhotographicEstimate(record)
+            check(csv.lineSequence().first().endsWith("mapping_mode,measurement,calibration_status,physical_validation,coordinate_system"))
+            check(csv.contains("\"photographic_reconstruction\",\"estimated\",\"uncalibrated\",\"unverified\""))
             check(record.getString("status") == "no_face" && record.getInt("landmarkCount") == 0)
             check(record.getString("sha256") == sha(bytes) && csv.contains("\"no_face\""))
             check(read(occupied).decodeToString() == "existing bytes")
@@ -135,7 +139,9 @@ class AcceptanceRunner : Instrumentation() {
             val projectJson = JSONObject(read(batchJsonTarget).decodeToString())
             val rows = projectJson.getJSONArray("results")
             check(projectJson.getLong("batchId") == batch && rows.length() == 3)
+            verifyPhotographicEstimate(projectJson)
             val face = rows.getJSONObject(2)
+            verifyPhotographicEstimate(face)
             check(face.getString("status") == "detected" && face.getInt("landmarkCount") == 478)
             val measured = face.getJSONArray("landmarks")
             val expected = context.assets.open("astronaut-cpu-reference.json").use {
@@ -183,6 +189,8 @@ class AcceptanceRunner : Instrumentation() {
             collageOutput.recycle()
             val selectionOutput = JSONObject(outputFile(targetContext, subjectScan, "json").readText())
                 .getJSONArray("results").getJSONObject(0)
+            verifyPhotographicEstimate(selectionOutput)
+            check(selectionOutput.getString("coordinateSystem").contains("selected crop"))
             check(selectionOutput.getInt("landmarkCount") == 478)
             check(selectionOutput.getJSONObject("selection").getJSONArray("references")
                 .getJSONObject(0).getLong("photoId") == selectedPortrait.photoId)
@@ -318,6 +326,14 @@ class AcceptanceRunner : Instrumentation() {
         } finally {
             owned.forEach { runCatching { targetContext.contentResolver.delete(it, null, null) } }
         }
+    }
+
+    private fun verifyPhotographicEstimate(result: JSONObject) {
+        check(result.getString("mappingMode") == "photographic_reconstruction")
+        check(result.getString("measurement") == "estimated")
+        check(result.getString("calibrationStatus") == "uncalibrated")
+        check(result.getString("physicalValidation") == "unverified")
+        check(!result.has("physicalUnits"))
     }
 
     private fun verifyWorkflowRoutes(main: Activity, subjectName: String) {
