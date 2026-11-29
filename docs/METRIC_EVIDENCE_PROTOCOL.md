@@ -1,6 +1,6 @@
 # Addendum 6X metric acceptance protocol
 
-Use the local comparator after acquiring calibrated candidate measurements and an independently acquired physical reference. It evaluates all 17 limits from [Addendum 6X §2](ADDENDUM_6X_PRECISION_MAPPING.md#2-physical-acceptance-targets). It runs outside Android, consumes JSON, and makes no network requests. The current Deep Scan exports contain normalized landmark estimates and cannot be used as metric evidence.
+Use the local comparator after acquiring calibrated candidate measurements and an independently acquired physical reference. It evaluates all 17 limits from [Addendum 6X §2](ADDENDUM_6X_PRECISION_MAPPING.md#2-physical-acceptance-targets). The comparator runs outside Android, consumes JSON, and makes no network requests. The Android evidence inbox stores the same files for later review. The current Deep Scan exports contain normalized landmark estimates and cannot be used as metric evidence.
 
 ## Prepare one measurement plan
 
@@ -72,3 +72,13 @@ The comparator uses absolute differences for distances and Euclidean displacemen
 The JSON report holds per-sample errors and combined bounds, coverage by target, and hashes of all three inputs. Numerical decisions use exact comparisons. Displayed errors and bounds may be rounded. The report always leaves independent physical review open. A reviewer still needs the actual acquisition records, uncertainty methods, registration, correspondence, and coverage to establish physical accuracy.
 
 Only synthetic fixtures belong in repository CI. Keep SUBJECT captures, calibration data, and subject-specific reports in approved project storage.
+
+
+## Import and retain on Android
+
+1. Select the intended SUBJECT and open **Photos and files → 6X metric evidence**.
+2. Choose **Import JSON** and select the measurement plan through Android Files. Review the external subject and frame and confirm the local SUBJECT.
+3. Import the matching candidate and reference packets. Each must use the same plan bytes, external subject, and frame. One SUBJECT can contain successive plans for the same external subject.
+4. Open **6X metric evidence** again to see packet roles and checksums. Use the existing SUBJECT backup to retain the exact original packet bytes. Backups containing metric evidence use archive format 2, and version 1 archives remain restorable. Restore creates a separate scoped subject.
+
+The Android importer accepts individual UTF-8 measurement JSON packets up to 512 KiB. It stages calibration records by identifier and matches planned fields. Scanner files and meshes stay outside this path. Metric results still require running the comparator and reviewing the real physical evidence.

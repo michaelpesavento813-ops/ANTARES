@@ -7,7 +7,7 @@ import android.database.sqlite.SQLiteOpenHelper
 import java.util.Locale
 
 internal class ProjectStore(context: Context) :
-    SQLiteOpenHelper(context, "antares.db", null, 1) {
+    SQLiteOpenHelper(context, "antares.db", null, 2) {
 
     init { setWriteAheadLoggingEnabled(true) }
 
@@ -42,11 +42,73 @@ internal class ProjectStore(context: Context) :
         """.trimIndent())
         db.execSQL("CREATE INDEX queue ON task(status, id)")
         db.execSQL("CREATE INDEX project_tasks ON task(project_id, id)")
+        createMetricTable(db)
         db.execSQL("INSERT INTO project(name) VALUES ('My photos')")
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) =
-        error("Database migration is required for version $newVersion")
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        require(oldVersion == 1 && newVersion == 2) { "Unsupported database migration" }
+        createMetricTable(db)
+    }
+
+    private fun createMetricTable(db: SQLiteDatabase) {
+        db.execSQL("""
+            CREATE TABLE metric_evidence(
+                project_id INTEGER NOT NULL REFERENCES project(id) ON DELETE CASCADE,
+                sha256 TEXT NOT NULL,
+                kind TEXT NOT NULL CHECK(kind IN ('plan','candidate','reference')),
+                external_subject TEXT NOT NULL,
+                frame TEXT NOT NULL,
+                packet BLOB NOT NULL,
+                PRIMARY KEY(project_id, sha256)
+            )
+        """.trimIndent())
+    }
+
+    data class MetricSummary(val sha256: String, val kind: String, val subject: String, val frame: String)
+
+    fun metricEvidence(project: Long): List<MetricSummary> = readableDatabase.rawQuery(
+        "SELECT sha256,kind,external_subject,frame FROM metric_evidence WHERE project_id=? ORDER BY kind,sha256",
+        arrayOf(project.toString())
+    ).use {
+        buildList {
+            while (it.moveToNext()) add(MetricSummary(it.getString(0), it.getString(1), it.getString(2), it.getString(3)))
+        }
+    }
+
+    fun metricBytes(project: Long, hash: String): ByteArray? = readableDatabase.rawQuery(
+        "SELECT packet FROM metric_evidence WHERE project_id=? AND sha256=?", arrayOf(project.toString(), hash)
+    ).use { if (it.moveToFirst()) it.getBlob(0) else null }
+
+    fun importMetric(project: Long, evidence: MetricEvidence): Boolean {
+        val database = writableDatabase
+        // A restore already owns the transaction for the entire subject.
+        val ownsTransaction = !database.inTransaction()
+        if (ownsTransaction) database.beginTransactionNonExclusive()
+        try {
+            val knownSubject = database.rawQuery(
+                "SELECT external_subject FROM metric_evidence WHERE project_id=? LIMIT 1", arrayOf(project.toString())
+            ).use { if (it.moveToFirst()) it.getString(0) else null }
+            require(knownSubject == null || knownSubject == evidence.externalSubject) {
+                "This SUBJECT is already associated with a different external subject"
+            }
+            evidence.planHash?.let { hash ->
+                val plan = metricBytes(project, hash) ?: error("Import the matching measurement plan into this SUBJECT first")
+                evidence.requireMatchingPlan(MetricEvidence.decode(plan))
+            }
+            val duplicate = metricBytes(project, evidence.sha256) != null
+            if (!duplicate) database.insertOrThrow("metric_evidence", null, ContentValues().apply {
+                put("project_id", project)
+                put("sha256", evidence.sha256)
+                put("kind", evidence.kind)
+                put("external_subject", evidence.externalSubject)
+                put("frame", evidence.frame)
+                put("packet", evidence.bytes)
+            })
+            if (ownsTransaction) database.setTransactionSuccessful()
+            return !duplicate
+        } finally { if (ownsTransaction) database.endTransaction() }
+    }
 
     fun projects(): List<Project> = readableDatabase.rawQuery("SELECT id,name FROM project ORDER BY id", null).use {
         buildList { while (it.moveToNext()) add(Project(it.getLong(0), it.getString(1))) }

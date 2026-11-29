@@ -43,7 +43,14 @@ internal class SubjectArchive(private val context: Context) {
                     }
                 }
             }
-            val manifest = JSONObject().put("format", "antares-subject").put("version", 1)
+            val metric = db.metricEvidence(project)
+            for (packet in metric) {
+                val name = "metric-${packet.kind}-${packet.sha256}.json"
+                val file = File(directory, name)
+                file.writeBytes(requireNotNull(db.metricBytes(project, packet.sha256)))
+                files[name] = file
+            }
+            val manifest = JSONObject().put("format", "antares-subject").put("version", if (metric.isEmpty()) 1 else 2)
                 .put("subject", subject.name).put("tasks", JSONArray(rows.map { encode(it) }))
                 .put("files", JSONObject().apply {
                     files.forEach { (name, file) ->
@@ -51,6 +58,9 @@ internal class SubjectArchive(private val context: Context) {
                         val checksum = file.inputStream().use(::archiveDigest)
                         if (name.startsWith("original-")) check(checksum == name.substringAfter("original-")) {
                             "An original failed verification"
+                        }
+                        if (name.startsWith("metric-")) check(name.endsWith("-$checksum.json")) {
+                            "Metric evidence failed verification"
                         }
                         put(name, checksum)
                     }
@@ -87,17 +97,22 @@ internal class SubjectArchive(private val context: Context) {
                 val first = ByteArrayOutputStream()
                 copyBounded(zip, first, 32L * 1024 * 1024)
                 val record = JSONObject(first.toString(Charsets.UTF_8.name()))
-                check(record.getString("format") == "antares-subject" && record.getInt("version") == 1)
+                val version = record.getInt("version")
+                check(record.getString("format") == "antares-subject" && version in 1..2)
                 val files = record.getJSONObject("files")
                 val permitted = files.keys().asSequence().toSet()
-                require(permitted.size <= 100_000 && permitted.all { FILE_NAME.matches(it) }) { "Invalid backup entries" }
+                require(permitted.size <= 100_000 &&
+                    permitted.all { FILE_NAME.matches(it) || (version == 2 && METRIC_FILE.matches(it)) }) {
+                    "Invalid backup entries"
+                }
                 val seen = mutableSetOf<String>()
                 var budget = 2L * 1024 * 1024 * 1024
                 while (true) {
                     val entry = zip.nextEntry ?: break
                     check(entry.name in permitted && seen.add(entry.name) && !entry.isDirectory) { "Unexpected backup entry" }
                     val staged = File(directory, entry.name)
-                    budget -= staged.outputStream().use { copyBounded(zip, it, minOf(budget, 160L * 1024 * 1024)) }
+                    val entryLimit = if (METRIC_FILE.matches(entry.name)) MetricEvidence.MAX_BYTES.toLong() else 160L * 1024 * 1024
+                    budget -= staged.outputStream().use { copyBounded(zip, it, minOf(budget, entryLimit)) }
                     val hash = staged.inputStream().use(::archiveDigest)
                     check(hash == files.getString(entry.name)) { "Backup data failed checksum verification" }
                     if (entry.name.startsWith("original-")) check(entry.name == "original-$hash")
@@ -200,6 +215,13 @@ internal class SubjectArchive(private val context: Context) {
                         }
                     }
                 }
+                val metric = manifest.getJSONObject("files").keys().asSequence()
+                    .filter { METRIC_FILE.matches(it) }.sortedBy { !it.startsWith("metric-plan-") }
+                for (name in metric) {
+                    val evidence = MetricEvidence.decode(File(directory, name).readBytes())
+                    check(name == "metric-${evidence.kind}-${evidence.sha256}.json") { "Metric backup entry identity mismatch" }
+                    check(store.importMetric(id, evidence))
+                }
                 database.setTransactionSuccessful()
                 return id
             } catch (error: Exception) {
@@ -235,6 +257,7 @@ internal class SubjectArchive(private val context: Context) {
 
     private companion object {
         val FILE_NAME = Regex("original-[a-f0-9]{64}|result-[1-9][0-9]*\\.(json|png)|mask-[1-9][0-9]*-[0-3]\\.png")
+        val METRIC_FILE = Regex("metric-(plan|candidate|reference)-[a-f0-9]{64}\\.json")
         val KINDS = setOf("import", "scan", "batch", "png", "csv", "json", "save_png")
     }
 }

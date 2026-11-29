@@ -12,8 +12,8 @@ android {
         testInstrumentationRunner = "com.antares.prototype.AcceptanceRunner"
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
         targetSdk = 35
-        versionCode = 6
-        versionName = "0.6.0-dev"
+        versionCode = 7
+        versionName = "0.7.0-dev"
     }
     val keystore = providers.environmentVariable("ANTARES_SIGNING_KEYSTORE").orNull
     if (keystore != null) {

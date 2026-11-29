@@ -31,6 +31,7 @@ class MainActivity : Activity() {
     private var projectId = 0L
     private var photoId = 0L
     private var pendingResult = 0L
+    private var pendingMetricSubject = 0L
     private var lastUi: List<Any> = emptyList()
 
     private lateinit var projectLabel: Button
@@ -58,6 +59,7 @@ class MainActivity : Activity() {
         projectId = savedInstanceState?.getLong("project") ?: settings.getLong("project", 0L)
         photoId = savedInstanceState?.getLong("photo") ?: settings.getLong("photo", 0L)
         pendingResult = savedInstanceState?.getLong("pending") ?: settings.getLong("pending", 0L)
+        pendingMetricSubject = savedInstanceState?.getLong("pendingMetricSubject") ?: 0L
         archiveSubject = savedInstanceState?.getLong("archiveSubject") ?: settings.getLong("archiveSubject", 0L)
         deleteAfterBackup = savedInstanceState?.getBoolean("deleteAfterBackup") ?: settings.getBoolean("deleteAfterBackup", false)
 
@@ -138,6 +140,7 @@ class MainActivity : Activity() {
         outState.putLong("project", projectId)
         outState.putLong("photo", photoId)
         outState.putLong("pending", pendingResult)
+        outState.putLong("pendingMetricSubject", pendingMetricSubject)
         outState.putLong("archiveSubject", archiveSubject)
         outState.putBoolean("deleteAfterBackup", deleteAfterBackup)
         super.onSaveInstanceState(outState)
@@ -327,7 +330,7 @@ class MainActivity : Activity() {
     }
 
     private fun <T> archiveWork(label: String, work: () -> T, finished: (T) -> Unit) {
-        check(!archiveBusy) { "A subject backup or restore is already running" }
+        check(!archiveBusy) { "Another SUBJECT file operation is running" }
         archiveBusy = true
         jobsLabel.text = label
         progress.visibility = View.VISIBLE
@@ -352,7 +355,7 @@ class MainActivity : Activity() {
         val options = listOf(
             "Add photos", "Choose imported photo", "Save As JSON", "Save As CSV", "Save As PNG",
             "Group confirmed scans for export", "Open saved file", "Preferred export folder", "Retry failed job", "System health",
-            "Reopen composite or isolation"
+            "Reopen composite or isolation", "6X metric evidence"
         )
         val scanReady = result("scan") != null || db.latestBatch(projectId) != null
         options.forEachIndexed { index, label ->
@@ -377,11 +380,53 @@ class MainActivity : Activity() {
                     8 -> retryJob()
                     9 -> showHealth()
                     10 -> chooseSavedComposite(this, db, projectId, WORKFLOW)
+                    11 -> showMetricEvidence()
                 }
             }
             true
         }
         menu.show()
+    }
+
+    private fun showMetricEvidence() {
+        val subject = db.projects().firstOrNull { it.id == projectId } ?: error("Select a SUBJECT first")
+        val packets = db.metricEvidence(subject.id)
+        val summary = if (packets.isEmpty()) "No imported packets. Import the measurement plan first." else
+            packets.joinToString("\n\n") {
+                "${it.kind} · subject ${it.subject.take(80)} · frame ${it.frame.take(80)}\n${it.sha256}"
+            }
+        AlertDialog.Builder(this).setTitle("6X metric evidence · ${subject.name}")
+            .setMessage("Independent physical review required.\n\n$summary")
+            .setNegativeButton("Close", null)
+            .setPositiveButton("Import JSON") { _, _ ->
+                guarded {
+                    pendingMetricSubject = subject.id
+                    startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = "*/*"
+                        putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/json", "text/plain", "application/octet-stream"))
+                    }, METRIC_IMPORT)
+                }
+            }.show()
+    }
+
+    private fun confirmMetricImport(project: Long, evidence: MetricEvidence) {
+        val subject = db.projects().firstOrNull { it.id == project } ?: run {
+            message("The selected SUBJECT no longer exists.")
+            return
+        }
+        AlertDialog.Builder(this).setTitle("Import into ${subject.name}?")
+            .setMessage("External subject: ${evidence.externalSubject.take(120)}\nFrame: ${evidence.frame.take(120)}\nPacket: ${evidence.kind}")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Import") { _, _ ->
+                guarded {
+                    archiveWork("Saving metric evidence…", {
+                        ProjectStore(applicationContext).use { it.importMetric(subject.id, evidence) }
+                    }) { inserted ->
+                        message(if (inserted) "Metric evidence saved for review." else "This exact packet is already saved.")
+                    }
+                }
+            }.show()
     }
 
     private fun choosePhoto() {
@@ -504,6 +549,15 @@ class MainActivity : Activity() {
                     archiveWork("Restoring subject…", { SubjectArchive(applicationContext).restore(source) }) { restored ->
                         selectProject(restored)
                         message("Subject restored.")
+                    }
+                }
+                METRIC_IMPORT -> {
+                    val source = data.data ?: return@guarded
+                    val subject = pendingMetricSubject
+                    pendingMetricSubject = 0
+                    require(subject > 0) { "Select a SUBJECT and retry the import" }
+                    archiveWork("Reading metric evidence…", { MetricEvidence.read(applicationContext, source) }) {
+                        confirmMetricImport(subject, it)
                     }
                 }
                 WORKFLOW -> {
@@ -636,6 +690,7 @@ class MainActivity : Activity() {
         const val WORKFLOW = 12
         const val BACKUP = 13
         const val RESTORE = 14
+        const val METRIC_IMPORT = 15
         const val JSON = 20
         const val CSV = 21
         const val PNG = 22

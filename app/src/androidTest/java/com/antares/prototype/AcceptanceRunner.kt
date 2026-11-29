@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.Instrumentation
 import android.content.ContentValues
 import android.content.Intent
+import android.database.sqlite.SQLiteDatabase
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.BitmapFactory
@@ -277,7 +278,60 @@ class AcceptanceRunner : Instrumentation() {
                 check(subjects.photos(independent).isEmpty())
                 check(runCatching { subjects.queue(independent, "scan", "", "Invalid reference", imported) }.isFailure)
             }
+            ProjectStore(targetContext).use { store ->
+                SQLiteDatabase.create(null).use { legacy ->
+                    legacy.execSQL("CREATE TABLE project(id INTEGER PRIMARY KEY, name TEXT)")
+                    legacy.execSQL("INSERT INTO project VALUES (8, 'Legacy subject')")
+                    store.onUpgrade(legacy, 1, 2)
+                    legacy.rawQuery("SELECT name FROM project WHERE id=8", null).use { rows ->
+                        check(rows.moveToFirst() && rows.getString(0) == "Legacy subject")
+                    }
+                    legacy.rawQuery("SELECT count(*) FROM metric_evidence", null).use { rows ->
+                        check(rows.moveToFirst() && rows.getInt(0) == 0)
+                    }
+                }
+            }
+            val planBytes = """{
+                "schema":"antares-6x-metric-plan-v1","subject_id":"synthetic","frame_id":"physical",
+                "protocol_id":"fixture","samples":[{"id":"ipd","target":"interpupillary_distance",
+                "kind":"distance","definition":"Synthetic distance"}]
+            }""".trimIndent().toByteArray(Charsets.UTF_8)
+            val planUri = doc("metric_plan.json", "application/json", planBytes)
+            val plan = MetricEvidence.read(targetContext, planUri)
+            val candidateText = """{
+                "schema":"antares-6x-metric-evidence-v1","role":"candidate","subject_id":"synthetic",
+                "frame_id":"physical","plan_sha256":"${plan.sha256}","measurement_space":"calibrated_physical",
+                "unit":"mm","registration":"rigid","acquisition_id":"fixture-candidate","calibration_record_id":"fixture",
+                "source_capture_ids":["synthetic-candidate-capture"],"uncertainty_method":"Synthetic bound",
+                "measurements":{"ipd":{"value":61.3,"uncertainty_mm":0.2}}
+            }""".trimIndent()
+            val candidate = MetricEvidence.decode(candidateText.toByteArray(Charsets.UTF_8))
+            check(runCatching { MetricEvidence.decode(candidateText.replace("\"unit\":\"mm\"", "\"unit\":\"normalized\"")
+                .toByteArray(Charsets.UTF_8)) }.isFailure)
+            check(runCatching { MetricEvidence.decode(planBytes.decodeToString().replace("\"schema\":",
+                "\"subject_id\":\"forged\",\"schema\":").toByteArray(Charsets.UTF_8)) }.isFailure)
+            ProjectStore(targetContext).use { store ->
+                check(runCatching { store.importMetric(project, candidate) }.isFailure)
+                check(store.importMetric(project, plan))
+                check(store.importMetric(project, candidate))
+                check(!store.importMetric(project, candidate))
+                check(runCatching { store.importMetric(independent, candidate) }.isFailure)
+                val wrongSubject = MetricEvidence.decode(planBytes.decodeToString().replace("synthetic", "other")
+                    .toByteArray(Charsets.UTF_8))
+                check(runCatching { store.importMetric(project, wrongSubject) }.isFailure)
+                val wrongFrame = MetricEvidence.decode(candidateText.replace("\"frame_id\":\"physical\"",
+                    "\"frame_id\":\"somewhere\"").toByteArray(Charsets.UTF_8))
+                check(runCatching { store.importMetric(project, wrongFrame) }.isFailure)
+                check(store.metricEvidence(project).size == 2 && store.metricEvidence(independent).isEmpty())
+            }
             val archive = SubjectArchive(targetContext)
+            val legacyTarget = doc("ant_legacy_subject.zip", "application/zip")
+            archive.backup(independent, legacyTarget)
+            val restoredLegacy = archive.restore(legacyTarget)
+            ProjectStore(targetContext).use { store ->
+                check(store.metricEvidence(restoredLegacy).isEmpty())
+                store.deleteProject(restoredLegacy)
+            }
             archive.backup(project, backupTarget)
             val archiveBytes = read(backupTarget)
             resolver.openOutputStream(brokenTarget, "wt")!!.use { it.write(archiveBytes, 0, archiveBytes.size / 2) }
@@ -289,6 +343,10 @@ class AcceptanceRunner : Instrumentation() {
             val restored = archive.restore(backupTarget)
             check(restored != project && restored != independent)
             ProjectStore(targetContext).use { subjects ->
+                check(subjects.metricEvidence(project) == subjects.metricEvidence(restored))
+                check(subjects.metricBytes(restored, plan.sha256)?.contentEquals(planBytes) == true)
+                check(subjects.metricBytes(restored, candidate.sha256)?.contentEquals(candidate.bytes) == true)
+                check(subjects.metricEvidence(independent).isEmpty())
                 val oldRows = subjects.snapshot(project)
                 val newRows = subjects.snapshot(restored)
                 check(oldRows.size == newRows.size && newRows.all { it.projectId == restored })
@@ -315,10 +373,12 @@ class AcceptanceRunner : Instrumentation() {
                 subjects.fail(pending, "Cancelled")
                 subjects.deleteProject(project)
                 check(subjects.projects().none { it.id == project })
+                check(subjects.metricEvidence(project).isEmpty() && subjects.metricEvidence(restored).size == 2)
                 check(subjects.photos(restored).isNotEmpty() && subjects.projects().any { it.id == independent })
             }
             check(read(source).contentEquals(bytes) && read(portrait).contentEquals(portraitBytes))
-            report.putString("stream", "\nPASS: Android 15 import, malformed isolation, exact match, no-face and 478-point inference, batch JSON/CSV/PNG readback, partial export recovery, occupied destination rejection, reopened queue, and 12 idle handoffs. Five backgrounds, native cutout, mask brushes, mask reuse, and signed age controls passed. Subject creation, rename, isolation, verified backup, truncated restore rollback, remapped restore and pending-delete rejection passed. Four workflow routes, cancellation, region-limited edits, two-face and 16-face isolation checks, and two-reference composite passed. Max normalized coordinate drift $maxDelta. Duration ${SystemClock.elapsedRealtime() - checkStarted} ms.\n")
+            check(read(planUri).contentEquals(planBytes))
+            report.putString("stream", "\nPASS: Android 15 import, malformed isolation, exact match, no-face and 478-point inference, batch JSON/CSV/PNG readback, partial export recovery, occupied destination rejection, reopened queue, and 12 idle handoffs. Five backgrounds, native cutout, mask brushes, mask reuse, and signed age controls passed. Subject creation, rename, isolation, verified backup, truncated restore rollback, remapped restore and pending-delete rejection passed. Metric JSON import, incompatible evidence rejection, legacy migration, scoped persistence and byte-exact backup/restore passed. Four workflow routes, cancellation, region-limited edits, two-face and 16-face isolation checks, and two-reference composite passed. Max normalized coordinate drift $maxDelta. Duration ${SystemClock.elapsedRealtime() - checkStarted} ms.\n")
             finish(Activity.RESULT_OK, report)
         } catch (error: Throwable) {
             report.putString("stream", "\nFAIL: ${error.stackTraceToString()}\n")
