@@ -53,3 +53,14 @@
 - [Run 46223536356](https://github.com/michaelpesavento813-ops/ANTARES/actions/runs/46223536356) verified 0.7.0-dev measurement JSON import, incompatible packet rejection, schema 1 → 2 migration, SUBJECT isolation, and byte-exact evidence archive restore. Version 1 archives remain readable.
 - [Run 46223840339](https://github.com/michaelpesavento813-ops/ANTARES/actions/runs/46223840339) passed all 14 external Python tests and installed, launched, and ran the Android 15 acceptance suite on the exact development APK from `4896d7bd3fceb6b888fbe082c53a10fdf143d9d5`. The [APK and checksum package](https://github.com/michaelpesavento813-ops/ANTARES/actions/runs/46223840339/artifacts/15295101994) contains the tested candidate. Local CLI smoke testing also exercised rigid registration followed by comparison on synthetic packets, with missing regions keeping the gate open.
 - The [metric evidence protocol](METRIC_EVIDENCE_PROTOCOL.md) specifies plan, evidence, and rigid transform inputs. The verified numerical path consumes externally calibrated measurements. Independent physical review still needs a calibrated candidate, separately acquired ground truth and uncertainty records. Native capture, raw scanner/mesh ingestion, canonical master geometry, tattoo mapping, and Galaxy A14 hardware qualification remain open.
+
+
+## Native scan and raw mesh development
+
+- Deep Scan/Mapping now opens guided Android camera capture and direct OBJ/PLY import. The intake scopes drafts and meshes to the active SUBJECT, verifies original bytes and keeps mesh distance estimates explicitly uncalibrated. Native Save As generates JSON or CSV without an input measurement file. See [native scan intake and hardware acceptance](NATIVE_SCAN_INTAKE.md).
+- The calibrated gate still requires independent reference data, acquisition and calibration records, uncertainty bounds and physical review. Dense multiview reconstruction and master geometry promotion remain open. Galaxy A14 testing is a release gate.
+
+| ID | Severity | Reproduction and cause | Correction and verification |
+| --- | --- | --- | --- |
+| A-007 | Build blocker | CI run 46225240146 failed Kotlin compilation on the camera intent. The platform ClipData setter does not return an Intent. | Build the intent using a property assignment and set the URI grants independently. Capture route and URI import are covered by Android instrumentation. |
+| A-008 | Functional defect | Import the same OBJ bytes under a different name. The database deduplicates by checksum and format, but the preview was passed the transient filename and rejected it as a different row. | Reopen the persisted row by mesh identity. Regression imports the renamed file and verifies that its preview and source bytes are intact. |

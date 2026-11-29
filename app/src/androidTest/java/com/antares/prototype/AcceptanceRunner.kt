@@ -285,6 +285,10 @@ class AcceptanceRunner : Instrumentation() {
             val mesh = meshFiles.import(project, meshUri)
             check(mesh.sha256 == sha(meshBytes) && meshFiles.preview(project, mesh).faces == 1)
             check(meshFiles.import(project, meshUri) == mesh && read(meshUri).contentEquals(meshBytes))
+            val renamedMeshUri = doc("renamed_surface.obj", "application/octet-stream", meshBytes)
+            val renamedImport = meshFiles.import(project, renamedMeshUri)
+            check(renamedImport == mesh && meshFiles.preview(project, renamedImport).vertices == 3)
+            check(read(renamedMeshUri).contentEquals(meshBytes))
             check(runCatching { meshFiles.preview(independent, mesh) }.isFailure)
             val invalidMesh = doc("invalid.obj", "application/octet-stream", meshBytes + "f 1 2 99\n".toByteArray())
             check(runCatching { meshFiles.import(project, invalidMesh) }.isFailure)
@@ -304,6 +308,8 @@ class AcceptanceRunner : Instrumentation() {
             val captureCleanupDeadline = SystemClock.elapsedRealtime() + 5_000
             while (capture.exists() && SystemClock.elapsedRealtime() < captureCleanupDeadline) SystemClock.sleep(20)
             check(!capture.exists())
+            val guidedCamera = verifyGuidedCamera(project, portraitBytes)
+            check(await(guidedCamera).hash == sha(portraitBytes))
             ProjectStore(targetContext).use { store ->
                 check(store.meshes(project) == listOf(mesh) && store.meshes(independent).isEmpty())
                 SQLiteDatabase.create(null).use { legacy ->
@@ -490,6 +496,62 @@ class AcceptanceRunner : Instrumentation() {
             }
             waitForIdleSync()
             removeMonitor(monitor)
+        }
+    }
+
+    private fun verifyGuidedCamera(project: Long, picture: ByteArray): Long {
+        val acquisition = startActivitySync(Intent(targetContext, ScanAcquisitionActivity::class.java)
+            .putExtra("project", project).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        val captures = mutableListOf<Uri>()
+        val simulatedCamera = object : ActivityMonitor() {
+            override fun onStartActivity(intent: Intent): ActivityResult? {
+                if (intent.action != MediaStore.ACTION_IMAGE_CAPTURE) return null
+                val uri = requireNotNull(intent.getParcelableExtra(MediaStore.EXTRA_OUTPUT, Uri::class.java))
+                check(intent.clipData?.getItemAt(0)?.uri == uri)
+                val grants = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                check(intent.flags and grants == grants)
+                captures.add(uri)
+                targetContext.contentResolver.openOutputStream(uri, "wt")!!.use { it.write(picture) }
+                return ActivityResult(if (captures.size == 1) Activity.RESULT_CANCELED else Activity.RESULT_OK, Intent())
+            }
+        }
+        addMonitor(simulatedCamera)
+        try {
+            fun click(label: String) = runOnMainSync {
+                requireNotNull(view(acquisition.findViewById(android.R.id.content), label) as? Button).performClick()
+            }
+            click("Take scan photographs")
+            click(ScanAngle.FRONT.label)
+            waitForIdleSync()
+            check(captures.size == 1)
+            check(runCatching { targetContext.contentResolver.openInputStream(captures[0])?.close() }.isFailure)
+            runOnMainSync {
+                (view(acquisition.findViewById(android.R.id.content), "Take scan photographs") as? Button)?.performClick()
+            }
+            click(ScanAngle.LEFT.label)
+            val keepLabel = "Keep photograph for this SUBJECT"
+            val deadline = SystemClock.elapsedRealtime() + 30_000
+            var reviewed = false
+            while (!reviewed && SystemClock.elapsedRealtime() < deadline) {
+                runOnMainSync {
+                    val keep = view(acquisition.findViewById(android.R.id.content), keepLabel) as? Button
+                    if (keep != null) {
+                        check(keep.performClick())
+                        reviewed = true
+                    }
+                }
+                if (!reviewed) SystemClock.sleep(40)
+            }
+            check(reviewed && captures.size == 2) { "The camera photograph did not reach review" }
+            return ProjectStore(targetContext).use {
+                requireNotNull(it.captureTask(project, captures[1].toString())).also { job ->
+                    check(job.label == "Scan photo · ${ScanAngle.LEFT.label}")
+                }.id
+            }
+        } finally {
+            removeMonitor(simulatedCamera)
+            runOnMainSync { acquisition.finish() }
+            waitForIdleSync()
         }
     }
 

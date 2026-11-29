@@ -25,8 +25,8 @@ internal class MeshFiles(private val context: Context) {
             val mesh = ProjectStore.Mesh(hash, format, label)
             ProjectStore(context).use { store ->
                 install(store, project, mesh, temporary)
+                store.meshes(project).single { it.sha256 == hash && it.format == format }
             }
-            mesh
         } finally { temporary.delete() }
     }
 
