@@ -292,13 +292,15 @@ class MainActivity : Activity() {
         val rows = db.snapshot(project.id)
         val photos = rows.count { it.kind == "import" }
         val dialog = AlertDialog.Builder(this).setTitle("Delete SUBJECT ${project.name}?")
-            .setMessage("This removes this subject’s $photos photo records, analysis, composites, history, and settings. Original photos outside ANTARES and source copies used by other subjects remain intact.")
+            .setMessage("This removes this subject’s $photos photo records, saved meshes, scan drafts, analysis, composites, history, and settings. Original photos outside ANTARES and source copies used by other subjects remain intact.")
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Delete ${project.name}") { _, _ ->
                 guarded {
                     archiveWork("Deleting subject…", {
                         subjectArchiveLock.withLock {
                             val removed = ProjectStore(applicationContext).use { it.deleteProject(project.id) }
+                            MeshFiles(applicationContext).deleteSubject(project.id)
+                            ScanCaptures.directory(applicationContext, project.id).deleteRecursively()
                             removed.forEach { id ->
                                 (listOf("json", "csv", "png", "export") + (0..3).map { "mask-$it.png" })
                                     .forEach { outputFile(this, id, it).delete() }

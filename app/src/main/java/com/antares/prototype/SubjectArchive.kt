@@ -50,7 +50,14 @@ internal class SubjectArchive(private val context: Context) {
                 file.writeBytes(requireNotNull(db.metricBytes(project, packet.sha256)))
                 files[name] = file
             }
-            val manifest = JSONObject().put("format", "antares-subject").put("version", if (metric.isEmpty()) 1 else 2)
+            val meshes = db.meshes(project)
+            for (mesh in meshes) files[meshName(mesh)] = MeshFiles(context).file(project, mesh)
+            val version = if (meshes.isNotEmpty()) 3 else if (metric.isNotEmpty()) 2 else 1
+            val manifest = JSONObject().put("format", "antares-subject").put("version", version)
+            if (version == 3) manifest.put("meshes", JSONArray(meshes.map { mesh ->
+                JSONObject().put("sha256", mesh.sha256).put("format", mesh.format.name).put("label", mesh.label)
+            }))
+            manifest
                 .put("subject", subject.name).put("tasks", JSONArray(rows.map { encode(it) }))
                 .put("files", JSONObject().apply {
                     files.forEach { (name, file) ->
@@ -61,6 +68,9 @@ internal class SubjectArchive(private val context: Context) {
                         }
                         if (name.startsWith("metric-")) check(name.endsWith("-$checksum.json")) {
                             "Metric evidence failed verification"
+                        }
+                        if (name.startsWith("mesh-")) check(name.substringAfter("mesh-").substringBefore('.') == checksum) {
+                            "A mesh failed verification"
                         }
                         put(name, checksum)
                     }
@@ -98,11 +108,12 @@ internal class SubjectArchive(private val context: Context) {
                 copyBounded(zip, first, 32L * 1024 * 1024)
                 val record = JSONObject(first.toString(Charsets.UTF_8.name()))
                 val version = record.getInt("version")
-                check(record.getString("format") == "antares-subject" && version in 1..2)
+                check(record.getString("format") == "antares-subject" && version in 1..3)
                 val files = record.getJSONObject("files")
                 val permitted = files.keys().asSequence().toSet()
                 require(permitted.size <= 100_000 &&
-                    permitted.all { FILE_NAME.matches(it) || (version == 2 && METRIC_FILE.matches(it)) }) {
+                    permitted.all { FILE_NAME.matches(it) || (version >= 2 && METRIC_FILE.matches(it)) ||
+                        (version == 3 && MESH_FILE.matches(it)) }) {
                     "Invalid backup entries"
                 }
                 val seen = mutableSetOf<String>()
@@ -111,7 +122,11 @@ internal class SubjectArchive(private val context: Context) {
                     val entry = zip.nextEntry ?: break
                     check(entry.name in permitted && seen.add(entry.name) && !entry.isDirectory) { "Unexpected backup entry" }
                     val staged = File(directory, entry.name)
-                    val entryLimit = if (METRIC_FILE.matches(entry.name)) MetricEvidence.MAX_BYTES.toLong() else 160L * 1024 * 1024
+                    val entryLimit = when {
+                        METRIC_FILE.matches(entry.name) -> MetricEvidence.MAX_BYTES.toLong()
+                        MESH_FILE.matches(entry.name) -> RawMesh.MAX_BYTES
+                        else -> 160L * 1024 * 1024
+                    }
                     budget -= staged.outputStream().use { copyBounded(zip, it, minOf(budget, entryLimit)) }
                     val hash = staged.inputStream().use(::archiveDigest)
                     check(hash == files.getString(entry.name)) { "Backup data failed checksum verification" }
@@ -130,6 +145,16 @@ internal class SubjectArchive(private val context: Context) {
         val records = List(rows.length()) { decode(rows.getJSONObject(it)) }
         require(records.map { it.id }.distinct().size == records.size)
         require(records.all { it.status in setOf("done", "failed") && it.kind in KINDS })
+        val meshRows = if (manifest.getInt("version") == 3) manifest.getJSONArray("meshes") else JSONArray()
+        val meshes = List(meshRows.length()) { index ->
+            val mesh = meshRows.getJSONObject(index)
+            ProjectStore.Mesh(mesh.getString("sha256"), MeshFormat.valueOf(mesh.getString("format")), mesh.getString("label"))
+        }
+        val meshNames = meshes.map(::meshName)
+        val archivedMeshes = manifest.getJSONObject("files").keys().asSequence().filter { MESH_FILE.matches(it) }.toSet()
+        require(meshNames.toSet() == archivedMeshes && meshNames.size == archivedMeshes.size) {
+            "Mesh records do not match backup entries"
+        }
         val subject = manifest.getString("subject").trim()
         require(subject.length in 1..80)
         val remapped = mutableMapOf<Long, Long>()
@@ -137,11 +162,13 @@ internal class SubjectArchive(private val context: Context) {
         ProjectStore(context).use { store ->
             val database = store.writableDatabase
             database.beginTransactionNonExclusive()
+            var restoredProject = 0L
             try {
                 val names = store.projects().map { it.name }.toSet()
                 val candidateName = if (subject !in names) subject else generateSequence(1) { it + 1 }
                     .map { "${subject.take(56)} (restored $it)" }.first { it !in names }
                 val id = store.addProject(candidateName)
+                restoredProject = id
                 for (row in records.sortedBy { it.id }) {
                     val parent = row.parent?.let { remapped.getValue(it) }
                     val archivedInput = when {
@@ -222,10 +249,13 @@ internal class SubjectArchive(private val context: Context) {
                     check(name == "metric-${evidence.kind}-${evidence.sha256}.json") { "Metric backup entry identity mismatch" }
                     check(store.importMetric(id, evidence))
                 }
+                val meshFiles = MeshFiles(context)
+                for (mesh in meshes) meshFiles.install(store, id, mesh, File(directory, meshName(mesh)))
                 database.setTransactionSuccessful()
                 return id
             } catch (error: Exception) {
                 createdOutputs.forEach { it.delete() }
+                if (restoredProject != 0L) MeshFiles(context).deleteSubject(restoredProject)
                 throw error
             } finally { database.endTransaction() }
         }
@@ -255,7 +285,10 @@ internal class SubjectArchive(private val context: Context) {
         if (data.isNull("perceptualHash")) null else data.getString("perceptualHash"), data.getLong("created")
     )
 
+    private fun meshName(mesh: ProjectStore.Mesh) = "mesh-${mesh.sha256}.${mesh.format.extension}"
+
     private companion object {
+        val MESH_FILE = Regex("mesh-[a-f0-9]{64}\\.(obj|ply)")
         val FILE_NAME = Regex("original-[a-f0-9]{64}|result-[1-9][0-9]*\\.(json|png)|mask-[1-9][0-9]*-[0-3]\\.png")
         val METRIC_FILE = Regex("metric-(plan|candidate|reference)-[a-f0-9]{64}\\.json")
         val KINDS = setOf("import", "scan", "batch", "png", "csv", "json", "save_png")

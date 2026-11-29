@@ -137,6 +137,7 @@ private class Processor(private val context: Context, private val db: ProjectSto
         val byteCount: Long
         try {
             val uri = uri(task.input)
+            val capture = ScanCaptures.sourceFile(context, task.projectId, uri)
             val digest = MessageDigest.getInstance("SHA-256")
             byteCount = resolver.openInputStream(uri)?.use { input ->
                 temporary.outputStream().use { output ->
@@ -156,6 +157,7 @@ private class Processor(private val context: Context, private val db: ProjectSto
             db.complete(task.id, note, ImageMetadata(
                 checksum, byteCount, bounds.outWidth, bounds.outHeight, orientation, fingerprint
             ))
+            capture?.delete()
         } finally {
             temporary.delete()
         }
@@ -449,7 +451,7 @@ internal fun atomic(file: File, write: (OutputStream) -> Unit) {
     }
 }
 
-private fun copy(input: InputStream, output: OutputStream?, digest: MessageDigest, limit: Long): Long {
+internal fun copy(input: InputStream, output: OutputStream?, digest: MessageDigest, limit: Long): Long {
     val buffer = ByteArray(64 * 1024)
     var total = 0L
     while (true) {
@@ -462,7 +464,7 @@ private fun copy(input: InputStream, output: OutputStream?, digest: MessageDiges
     }
 }
 
-private fun digest(input: InputStream, limit: Long = Long.MAX_VALUE): String {
+internal fun digest(input: InputStream, limit: Long = Long.MAX_VALUE): String {
     val hash = MessageDigest.getInstance("SHA-256")
     copy(input, null, hash, limit)
     return hex(hash.digest())

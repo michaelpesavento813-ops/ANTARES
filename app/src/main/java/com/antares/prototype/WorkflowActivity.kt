@@ -94,7 +94,12 @@ class WorkflowActivity : Activity() {
             return
         }
         subjectTitle.text = "SUBJECT · ${activeSubject.name}"
-        if (workflow == Workflow.SCAN) label("Photographic mapping · uncalibrated landmark estimates", 15f)
+        if (workflow == Workflow.SCAN) {
+            label("Photographic mapping · uncalibrated landmark estimates", 15f)
+            button("Take scan photos or import a 3D mesh") {
+                startActivity(Intent(this, ScanAcquisitionActivity::class.java).putExtra("project", projectId))
+            }
+        }
         progress = label("Choose the subject before starting.", 16f)
         button("Choose photograph") { pickPhoto() }
         preview = SubjectView(this) { updateStatus() }

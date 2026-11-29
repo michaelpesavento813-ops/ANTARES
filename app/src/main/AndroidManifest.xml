@@ -6,6 +6,11 @@
   <application android:allowBackup="false" android:dataExtractionRules="@xml/data_extraction_rules" android:label="ANTARES" android:theme="@android:style/Theme.Material.Light.NoActionBar">
     <service android:name=".ProcessingService" android:exported="false" android:permission="android.permission.BIND_JOB_SERVICE" />
     <activity android:name=".CompositeEditorActivity" android:exported="false" />
+    <provider android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.scan-capture"
+              android:exported="false" android:grantUriPermissions="true">
+      <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/scan_capture_paths" />
+    </provider>
+    <activity android:name=".ScanAcquisitionActivity" android:exported="false" />
     <activity android:name=".WorkflowActivity" android:exported="false" />
     <activity android:name=".MainActivity" android:exported="true">
       <intent-filter>

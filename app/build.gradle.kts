@@ -12,8 +12,8 @@ android {
         testInstrumentationRunner = "com.antares.prototype.AcceptanceRunner"
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
         targetSdk = 35
-        versionCode = 7
-        versionName = "0.7.0-dev"
+        versionCode = 8
+        versionName = "0.8.0-dev"
     }
     val keystore = providers.environmentVariable("ANTARES_SIGNING_KEYSTORE").orNull
     if (keystore != null) {
@@ -33,6 +33,7 @@ android {
 }
 
 dependencies {
+    implementation("androidx.core:core:1.15.0")
     implementation("com.google.mediapipe:tasks-vision:1.2.3")
     testImplementation("junit:junit:4.13.2")
 }

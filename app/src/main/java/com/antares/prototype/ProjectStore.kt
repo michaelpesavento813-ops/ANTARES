@@ -7,7 +7,7 @@ import android.database.sqlite.SQLiteOpenHelper
 import java.util.Locale
 
 internal class ProjectStore(context: Context) :
-    SQLiteOpenHelper(context, "antares.db", null, 2) {
+    SQLiteOpenHelper(context, "antares.db", null, 3) {
 
     init { setWriteAheadLoggingEnabled(true) }
 
@@ -43,12 +43,14 @@ internal class ProjectStore(context: Context) :
         db.execSQL("CREATE INDEX queue ON task(status, id)")
         db.execSQL("CREATE INDEX project_tasks ON task(project_id, id)")
         createMetricTable(db)
+        createMeshTable(db)
         db.execSQL("INSERT INTO project(name) VALUES ('My photos')")
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        require(oldVersion == 1 && newVersion == 2) { "Unsupported database migration" }
-        createMetricTable(db)
+        require(oldVersion in 1..2 && newVersion == 3) { "Unsupported database migration" }
+        if (oldVersion == 1) createMetricTable(db)
+        createMeshTable(db)
     }
 
     private fun createMetricTable(db: SQLiteDatabase) {
@@ -63,6 +65,54 @@ internal class ProjectStore(context: Context) :
                 PRIMARY KEY(project_id, sha256)
             )
         """.trimIndent())
+    }
+
+    private fun createMeshTable(db: SQLiteDatabase) {
+        db.execSQL("""
+            CREATE TABLE raw_mesh(
+                project_id INTEGER NOT NULL REFERENCES project(id) ON DELETE CASCADE,
+                sha256 TEXT NOT NULL,
+                format TEXT NOT NULL CHECK(format IN ('OBJ','PLY')),
+                label TEXT NOT NULL,
+                PRIMARY KEY(project_id, sha256, format)
+            )
+        """.trimIndent())
+    }
+
+    data class Mesh(val sha256: String, val format: MeshFormat, val label: String)
+
+    fun meshes(project: Long): List<Mesh> = readableDatabase.rawQuery(
+        "SELECT sha256,format,label FROM raw_mesh WHERE project_id=? ORDER BY label,sha256",
+        arrayOf(project.toString())
+    ).use {
+        buildList {
+            while (it.moveToNext()) add(Mesh(it.getString(0), MeshFormat.valueOf(it.getString(1)), it.getString(2)))
+        }
+    }
+
+    fun addMesh(project: Long, mesh: Mesh): Boolean =
+        writableDatabase.insertWithOnConflict("raw_mesh", null, ContentValues().apply {
+            put("project_id", project)
+            put("sha256", mesh.sha256)
+            put("format", mesh.format.name)
+            put("label", mesh.label)
+        }, SQLiteDatabase.CONFLICT_IGNORE) != -1L
+
+    fun captureTask(project: Long, uri: String): Task? = tasks(
+        "WHERE project_id=? AND kind='import' AND input=? ORDER BY id DESC LIMIT 1",
+        arrayOf(project.toString(), uri)
+    ).firstOrNull()
+
+    fun keepCapture(project: Long, uri: String, label: String): Long {
+        val database = writableDatabase
+        database.beginTransactionNonExclusive()
+        try {
+            val existing = captureTask(project, uri)
+            if (existing?.status == "failed") retry(existing.id)
+            val id = existing?.id ?: queue(project, "import", uri, label)
+            database.setTransactionSuccessful()
+            return id
+        } finally { database.endTransaction() }
     }
 
     data class MetricSummary(val sha256: String, val kind: String, val subject: String, val frame: String)

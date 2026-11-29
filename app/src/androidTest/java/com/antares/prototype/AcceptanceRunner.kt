@@ -42,6 +42,7 @@ class AcceptanceRunner : Instrumentation() {
             val mainActivity = startActivitySync(Intent(targetContext, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             verifyWorkflowRoutes(mainActivity, subjectName)
+            verifyScanIntakeRoute(mainActivity, subjectName)
             check(android.os.Build.VERSION.SDK_INT == 35) { "Acceptance requires API 35" }
             val fixture = Bitmap.createBitmap(256, 256, Bitmap.Config.ARGB_8888)
             fixture.eraseColor(Color.rgb(30, 75, 105))
@@ -278,16 +279,50 @@ class AcceptanceRunner : Instrumentation() {
                 check(subjects.photos(independent).isEmpty())
                 check(runCatching { subjects.queue(independent, "scan", "", "Invalid reference", imported) }.isFailure)
             }
+            val meshBytes = "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n".toByteArray()
+            val meshUri = doc("surface.obj", "application/octet-stream", meshBytes)
+            val meshFiles = MeshFiles(targetContext)
+            val mesh = meshFiles.import(project, meshUri)
+            check(mesh.sha256 == sha(meshBytes) && meshFiles.preview(project, mesh).faces == 1)
+            check(meshFiles.import(project, meshUri) == mesh && read(meshUri).contentEquals(meshBytes))
+            check(runCatching { meshFiles.preview(independent, mesh) }.isFailure)
+            val invalidMesh = doc("invalid.obj", "application/octet-stream", meshBytes + "f 1 2 99\n".toByteArray())
+            check(runCatching { meshFiles.import(project, invalidMesh) }.isFailure)
+            val capture = java.io.File(ScanCaptures.directory(targetContext, project),
+                "FRONT-${java.util.UUID.randomUUID()}.jpg")
+            check(capture.parentFile!!.mkdirs())
+            capture.writeBytes(portraitBytes)
+            val cameraUri = ScanCaptures.uri(targetContext, capture)
+            check(runCatching { ScanCaptures.sourceFile(targetContext, independent, cameraUri) }.isFailure)
+            check(read(cameraUri).contentEquals(portraitBytes))
+            val cameraTask = ProjectStore(targetContext).use { store ->
+                val id = store.keepCapture(project, cameraUri.toString(), "Scan photo · Straight ahead")
+                check(id == store.keepCapture(project, cameraUri.toString(), "Scan photo · Straight ahead"))
+                id
+            }
+            check(await(cameraTask).hash == sha(portraitBytes) && !capture.exists())
             ProjectStore(targetContext).use { store ->
+                check(store.meshes(project) == listOf(mesh) && store.meshes(independent).isEmpty())
                 SQLiteDatabase.create(null).use { legacy ->
                     legacy.execSQL("CREATE TABLE project(id INTEGER PRIMARY KEY, name TEXT)")
                     legacy.execSQL("INSERT INTO project VALUES (8, 'Legacy subject')")
-                    store.onUpgrade(legacy, 1, 2)
+                    store.onUpgrade(legacy, 1, 3)
                     legacy.rawQuery("SELECT name FROM project WHERE id=8", null).use { rows ->
                         check(rows.moveToFirst() && rows.getString(0) == "Legacy subject")
                     }
-                    legacy.rawQuery("SELECT count(*) FROM metric_evidence", null).use { rows ->
-                        check(rows.moveToFirst() && rows.getInt(0) == 0)
+                    for (table in listOf("metric_evidence", "raw_mesh")) {
+                        legacy.rawQuery("SELECT count(*) FROM $table", null).use { rows ->
+                            check(rows.moveToFirst() && rows.getInt(0) == 0)
+                        }
+                    }
+                }
+                SQLiteDatabase.create(null).use { legacy ->
+                    legacy.execSQL("CREATE TABLE project(id INTEGER PRIMARY KEY, name TEXT)")
+                    legacy.execSQL("CREATE TABLE metric_evidence(marker TEXT)")
+                    legacy.execSQL("INSERT INTO metric_evidence VALUES ('keep me')")
+                    store.onUpgrade(legacy, 2, 3)
+                    legacy.rawQuery("SELECT marker FROM metric_evidence", null).use { rows ->
+                        check(rows.moveToFirst() && rows.getString(0) == "keep me")
                     }
                 }
             }
@@ -344,6 +379,9 @@ class AcceptanceRunner : Instrumentation() {
             check(restored != project && restored != independent)
             ProjectStore(targetContext).use { subjects ->
                 check(subjects.metricEvidence(project) == subjects.metricEvidence(restored))
+                check(subjects.meshes(restored) == listOf(mesh))
+                check(meshFiles.file(restored, mesh).readBytes().contentEquals(meshBytes))
+                check(meshFiles.preview(restored, mesh).vertices == 3)
                 check(subjects.metricBytes(restored, plan.sha256)?.contentEquals(planBytes) == true)
                 check(subjects.metricBytes(restored, candidate.sha256)?.contentEquals(candidate.bytes) == true)
                 check(subjects.metricEvidence(independent).isEmpty())
@@ -377,8 +415,8 @@ class AcceptanceRunner : Instrumentation() {
                 check(subjects.photos(restored).isNotEmpty() && subjects.projects().any { it.id == independent })
             }
             check(read(source).contentEquals(bytes) && read(portrait).contentEquals(portraitBytes))
-            check(read(planUri).contentEquals(planBytes))
-            report.putString("stream", "\nPASS: Android 15 import, malformed isolation, exact match, no-face and 478-point inference, batch JSON/CSV/PNG readback, partial export recovery, occupied destination rejection, reopened queue, and 12 idle handoffs. Five backgrounds, native cutout, mask brushes, mask reuse, and signed age controls passed. Subject creation, rename, isolation, verified backup, truncated restore rollback, remapped restore and pending-delete rejection passed. Metric JSON import, incompatible evidence rejection, legacy migration, scoped persistence and byte-exact backup/restore passed. Four workflow routes, cancellation, region-limited edits, two-face and 16-face isolation checks, and two-reference composite passed. Max normalized coordinate drift $maxDelta. Duration ${SystemClock.elapsedRealtime() - checkStarted} ms.\n")
+            check(read(planUri).contentEquals(planBytes) && read(meshUri).contentEquals(meshBytes))
+            report.putString("stream", "\nPASS: Android 15 import, malformed isolation, exact match, no-face and 478-point inference, batch JSON/CSV/PNG readback, partial export recovery, occupied destination rejection, reopened queue, and 12 idle handoffs. Five backgrounds, native cutout, mask brushes, mask reuse, and signed age controls passed. Subject creation, rename, isolation, verified backup, truncated restore rollback, remapped restore and pending-delete rejection passed. Metric JSON import, incompatible evidence rejection, legacy migration, scoped persistence and byte-exact backup/restore passed. Native scan intake routing, camera URI import, and mesh validation, scope, and backup passed. Four workflow routes, cancellation, region-limited edits, two-face and 16-face isolation checks, and two-reference composite passed. Max normalized coordinate drift $maxDelta. Duration ${SystemClock.elapsedRealtime() - checkStarted} ms.\n")
             finish(Activity.RESULT_OK, report)
         } catch (error: Throwable) {
             report.putString("stream", "\nFAIL: ${error.stackTraceToString()}\n")
@@ -416,6 +454,32 @@ class AcceptanceRunner : Instrumentation() {
             waitForIdleSync()
             removeMonitor(monitor)
         }
+    }
+
+    private fun verifyScanIntakeRoute(main: Activity, subject: String) {
+        val mappingMonitor = addMonitor(WorkflowActivity::class.java.name, null, false)
+        runOnMainSync {
+            requireNotNull(view(main.findViewById(android.R.id.content), Workflow.SCAN.title) as? Button).performClick()
+        }
+        val mapping = requireNotNull(waitForMonitorWithTimeout(mappingMonitor, 10000))
+        val intakeMonitor = addMonitor(ScanAcquisitionActivity::class.java.name, null, false)
+        runOnMainSync {
+            requireNotNull(view(mapping.findViewById(android.R.id.content),
+                "Take scan photos or import a 3D mesh") as? Button).performClick()
+        }
+        val intake = requireNotNull(waitForMonitorWithTimeout(intakeMonitor, 10000))
+        runOnMainSync {
+            val contents = intake.findViewById<View>(android.R.id.content)
+            check(view(contents, "SUBJECT · $subject") is TextView)
+            check(view(contents, "Import 3D mesh (OBJ or PLY)") is Button)
+            requireNotNull(view(contents, "Take scan photographs") as? Button).performClick()
+            for (angle in ScanAngle.entries) check(view(contents, angle.label) is Button)
+            intake.finish()
+            mapping.finish()
+        }
+        waitForIdleSync()
+        removeMonitor(intakeMonitor)
+        removeMonitor(mappingMonitor)
     }
 
     private fun view(parent: View, label: String): View? {
