@@ -17,6 +17,7 @@ import android.widget.TextView
 import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
+import android.provider.DocumentsContract
 import android.provider.MediaStore
 import org.json.JSONArray
 import org.json.JSONObject
@@ -572,14 +573,27 @@ class AcceptanceRunner : Instrumentation() {
         val subject = ProjectStore(targetContext).use { store -> store.projects().single { it.name == newSubject } }
         check(ProjectStore(targetContext).use { it.photos(subject.id).isEmpty() })
 
-        clickMain("Add photos")
-        val roots = waitFor("Show roots", 3_000) ?: waitFor("Show navigation roots", 3_000)
-            ?: error("Android Files did not show its navigation control")
-        click(roots)
-        click(AcceptanceDocuments.ROOT_TITLE)
+        val initialFolder = object : ActivityMonitor() {
+            override fun onStartActivity(intent: Intent): ActivityResult? {
+                if (intent.action == Intent.ACTION_OPEN_DOCUMENT) {
+                    check(intent.type == "image/*")
+                    intent.putExtra(DocumentsContract.EXTRA_INITIAL_URI, AcceptanceDocuments.initialLocation())
+                }
+                return null
+            }
+        }
+        addMonitor(initialFolder)
+        try { clickMain("Add photos") } finally { removeMonitor(initialFolder) }
         val filename = AcceptanceDocuments.FILENAME
-        click(requireNotNull(waitFor(filename, 4_000) ?: waitFor(filename.substringBeforeLast('.'), 4_000)) {
-            "Android Files did not show the test photograph"
+        val visibleFile = waitFor(filename, 12_000) ?: waitFor(filename.substringBeforeLast('.'), 1_000)
+        if (visibleFile == null) {
+            val roots = waitFor("Show roots", 3_000) ?: waitFor("Show navigation roots", 3_000)
+                ?: error("Android Files navigation did not open. Active: ${ui.rootInActiveWindow?.let { controls(it).take(30).toList() }}")
+            click(roots)
+            click(AcceptanceDocuments.ROOT_TITLE)
+        }
+        click(visibleFile ?: requireNotNull(waitFor(filename) ?: waitFor(filename.substringBeforeLast('.'), 2_000)) {
+            "Android Files did not show the test photograph. Active: ${ui.rootInActiveWindow?.let { controls(it).take(30).toList() }}"
         })
         val deadline = SystemClock.elapsedRealtime() + 18_000
         var imported: ProjectStore.Task? = null

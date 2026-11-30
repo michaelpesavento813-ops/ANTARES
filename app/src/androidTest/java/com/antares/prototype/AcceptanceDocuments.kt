@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.os.CancellationSignal
 import android.os.ParcelFileDescriptor
+import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
 import android.provider.DocumentsContract.Root
 import android.provider.DocumentsProvider
@@ -60,6 +61,7 @@ class AcceptanceDocuments : DocumentsProvider() {
     companion object {
         const val ROOT_TITLE = "ANTARES test images"
         const val FILENAME = "antares-first.png"
+        fun initialLocation() = DocumentsContract.buildDocumentUri("com.antares.prototype.test.acceptance.documents", DIRECTORY)
         private const val DIRECTORY = "synthetic"
         private const val PNG_MIME = "image/png"
     }
