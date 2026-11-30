@@ -247,8 +247,12 @@ class AcceptanceRunner : Instrumentation() {
                 try { check(Color.alpha(corrected.getPixel(corrected.width / 2, corrected.height / 2)) == 0) }
                 finally { corrected.recycle() }
             }
+            verifyBodyOffsetPixels()
+            val geometry = BodyOffset(Region(0.15f, 0.30f, 0.85f, 0.78f), 22, -11)
+            val offsetDesign = proof.copy(mode = BackgroundMode.TRANSPARENT,
+                layers = listOf(manualLayer.copy(bodyOffsets = listOf(geometry))))
             val isolatedTask = workflow(WorkflowRequest(Workflow.COMPOSITE, listOf(selectedPhoto), 0, 50,
-                composite = proof.copy(mode = BackgroundMode.TRANSPARENT)))
+                composite = offsetDesign))
             await(isolatedTask)
             val alphaFile = outputFile(targetContext, isolatedTask, "mask-0.png")
             check(alphaFile.isFile && alphaFile.length() > 0)
@@ -442,7 +446,12 @@ class AcceptanceRunner : Instrumentation() {
                 val reopenedIsolation = subjects.composites(restored).single()
                 check(outputFile(targetContext, reopenedIsolation.id, "mask-0.png").isFile)
                 val reopenedDesign = requireNotNull(WorkflowRequest.decode(reopenedIsolation.input).composite)
+                check(reopenedDesign.layers.single().bodyOffsets == listOf(geometry))
                 val reopenedRef = WorkflowRequest.decode(reopenedIsolation.input).references.single()
+                val oldRendered = requireNotNull(BitmapFactory.decodeFile(outputFile(targetContext, isolatedTask, "png").path))
+                val newRendered = requireNotNull(BitmapFactory.decodeFile(outputFile(targetContext, reopenedIsolation.id, "png").path))
+                try { check(oldRendered.sameAs(newRendered)) }
+                finally { oldRendered.recycle(); newRendered.recycle() }
                 val reusedDesign = reopenedDesign.copy(mode = BackgroundMode.GREEN,
                     layers = listOf(reopenedDesign.layers.single().copy(reusedMask = reopenedIsolation.id, brushes = emptyList())))
                 CompositeRenderer(targetContext, restored, 640).use { editor ->
@@ -461,7 +470,7 @@ class AcceptanceRunner : Instrumentation() {
             }
             check(read(source).contentEquals(bytes) && read(portrait).contentEquals(portraitBytes))
             check(read(planUri).contentEquals(planBytes) && read(meshUri).contentEquals(meshBytes))
-            report.putString("stream", "\nPASS: Android 15 import, new SUBJECT first-photo selection through Android Files, malformed isolation, exact match, no-face and 478-point inference, batch JSON/CSV/PNG readback, partial export recovery, occupied destination rejection, reopened queue, and 12 idle handoffs. Five backgrounds, native cutout, mask brushes, mask reuse, and signed age controls passed. Subject creation, rename, isolation, verified backup, truncated restore rollback, remapped restore and pending-delete rejection passed. Metric JSON import, incompatible evidence rejection, legacy migration, scoped persistence and byte-exact backup/restore passed. Native scan intake routing, camera URI import, mesh validation, scoping, source-unit measurement, JSON and CSV readback, and backup passed. Four workflow routes, cancellation, region-limited edits, two-face and 16-face isolation checks, and two-reference composite passed. Max normalized coordinate drift $maxDelta. Duration ${SystemClock.elapsedRealtime() - checkStarted} ms.\n")
+            report.putString("stream", "\nPASS: Android 15 import, new SUBJECT first-photo selection through Android Files, malformed isolation, exact match, no-face and 478-point inference, batch JSON/CSV/PNG readback, partial export recovery, occupied destination rejection, reopened queue, and 12 idle handoffs. Five backgrounds, native cutout, mask brushes, mask reuse, body geometry offsets, and signed age controls passed. Subject creation, rename, isolation, verified backup, truncated restore rollback, remapped restore and pending-delete rejection passed. Metric JSON import, incompatible evidence rejection, legacy migration, scoped persistence and byte-exact backup/restore passed. Native scan intake routing, camera URI import, mesh validation, scoping, source-unit measurement, JSON and CSV readback, and backup passed. Four workflow routes, cancellation, region-limited edits, two-face and 16-face isolation checks, and two-reference composite passed. Max normalized coordinate drift $maxDelta. Duration ${SystemClock.elapsedRealtime() - checkStarted} ms.\n")
             finish(Activity.RESULT_OK, report)
         } catch (error: Throwable) {
             report.putString("stream", "\nFAIL: ${error.stackTraceToString()}\n")
@@ -477,6 +486,33 @@ class AcceptanceRunner : Instrumentation() {
         check(result.getString("calibrationStatus") == "uncalibrated")
         check(result.getString("physicalValidation") == "unverified")
         check(!result.has("physicalUnits"))
+    }
+
+    private fun verifyBodyOffsetPixels() {
+        val layer = Bitmap.createBitmap(256, 256, Bitmap.Config.ARGB_8888)
+        val edited = Bitmap.createBitmap(256, 256, Bitmap.Config.ARGB_8888)
+        val paint = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG)
+        val offset = BodyOffset(Region(0.125f, 0.125f, 0.875f, 0.875f), 22, -11)
+        try {
+            Canvas(layer).apply {
+                drawRect(96f, 96f, 160f, 160f, paint.apply { color = Color.CYAN })
+                drawRect(10f, 10f, 24f, 24f, paint.apply { color = 0x88E14090.toInt() })
+            }
+            val sourceBefore = requireNotNull(layer.copy(Bitmap.Config.ARGB_8888, false))
+            try {
+                drawBodyOffsets(Canvas(edited), layer, android.graphics.RectF(0f, 0f, 256f, 256f),
+                    paint.apply { color = Color.WHITE }, listOf(offset))
+                check(edited.getPixel(92, 128) == Color.CYAN) { "Positive width offset did not expand the region" }
+                check(Color.alpha(edited.getPixel(128, 96)) == 0) { "Negative height offset did not shorten the region" }
+                for (y in 0 until 256) for (x in 0 until 256) {
+                    if (x !in 32 until 224 || y !in 32 until 224) check(edited.getPixel(x, y) == layer.getPixel(x, y))
+                }
+                check(layer.sameAs(sourceBefore))
+            } finally { sourceBefore.recycle() }
+        } finally {
+            edited.recycle()
+            layer.recycle()
+        }
     }
 
     private fun verifyFirstPhoto(main: Activity, originalSubject: String, bytes: ByteArray) {

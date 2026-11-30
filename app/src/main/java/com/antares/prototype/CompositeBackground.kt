@@ -52,13 +52,18 @@ internal data class ForegroundStyle(
     val seed: CompositePoint = CompositePoint(0.5f, 0.5f), val edge: Int = 60,
     val light: Int = 50, val warmth: Int = 50, val outline: List<CompositePoint> = emptyList(),
     val brushes: List<MaskBrush> = emptyList(), val manualOnly: Boolean = false,
-    val reusedMask: Long? = null, val reusedLayer: Int = 0
+    val reusedMask: Long? = null, val reusedLayer: Int = 0,
+    val bodyOffsets: List<BodyOffset> = emptyList()
 ) {
     init {
         require(x in 0f..1f && y in 0f..1f && scale in 0.15f..2f)
         require(edge in 0..100 && light in 0..100 && warmth in 0..100)
         require(outline.isEmpty() || outline.size in 3..80)
         require(brushes.size <= 100 && reusedLayer in 0..3)
+        require(bodyOffsets.size <= BodyOffset.MAX_REGIONS)
+        require(bodyOffsets.withIndex().none { (index, offset) ->
+            (0 until index).any { offset.region.intersects(bodyOffsets[it].region) }
+        }) { "Choose body areas that do not overlap." }
     }
 
     fun json(): JSONObject = JSONObject().put("x", x.toDouble()).put("y", y.toDouble())
@@ -66,19 +71,23 @@ internal data class ForegroundStyle(
         .put("edge", edge).put("light", light).put("warmth", warmth)
         .put("outline", JSONArray(outline.map { it.json() }))
         .put("brushes", JSONArray(brushes.map { it.json() })).put("manualOnly", manualOnly)
-        .put("reusedMask", reusedMask ?: JSONObject.NULL).put("reusedLayer", reusedLayer)
+        .put("reusedMask", reusedMask ?: JSONObject.NULL).put("reusedLayer", reusedLayer).apply {
+            if (bodyOffsets.isNotEmpty()) put("bodyOffsets", JSONArray(bodyOffsets.map { it.json() }))
+        }
 
     companion object {
         fun read(json: JSONObject): ForegroundStyle {
             val outline = json.getJSONArray("outline")
             val strokes = json.optJSONArray("brushes") ?: JSONArray()
-            require(outline.length() <= 80 && strokes.length() <= 100)
+            val offsets = if (json.has("bodyOffsets")) json.getJSONArray("bodyOffsets") else JSONArray()
+            require(outline.length() <= 80 && strokes.length() <= 100 && offsets.length() <= BodyOffset.MAX_REGIONS)
             return ForegroundStyle(
                 json.getDouble("x").toFloat(), json.getDouble("y").toFloat(), json.getDouble("scale").toFloat(),
                 CompositePoint.read(json.getJSONArray("seed")), json.getInt("edge"), json.getInt("light"),
                 json.getInt("warmth"), List(outline.length()) { CompositePoint.read(outline.getJSONArray(it)) },
                 List(strokes.length()) { MaskBrush.read(strokes.getJSONObject(it)) }, json.optBoolean("manualOnly"),
-                if (json.isNull("reusedMask")) null else json.getLong("reusedMask"), json.optInt("reusedLayer")
+                if (json.isNull("reusedMask")) null else json.getLong("reusedMask"), json.optInt("reusedLayer"),
+                List(offsets.length()) { BodyOffset.read(offsets.getJSONObject(it)) }
             )
         }
     }
@@ -95,7 +104,8 @@ internal data class CompositeDesign(
         require(backgroundX in 0f..1f && backgroundY in 0f..1f && backgroundScale in 1f..2f)
     }
 
-    fun json() = JSONObject().put("version", 1).put("background", mode.name)
+    fun json() = JSONObject().put("version", if (layers.any { it.bodyOffsets.isNotEmpty() }) 2 else 1)
+        .put("background", mode.name)
         .put("green", green).put("solid", solid).put("backgroundPhoto", backgroundPhoto ?: JSONObject.NULL)
         .put("width", width).put("height", height).put("reviewed", reviewed)
         .put("backgroundX", backgroundX.toDouble()).put("backgroundY", backgroundY.toDouble())
@@ -104,14 +114,18 @@ internal data class CompositeDesign(
 
     companion object {
         fun read(json: JSONObject): CompositeDesign {
-            require(json.getInt("version") == 1)
+            val version = json.getInt("version")
+            require(version in 1..2)
             val layers = json.getJSONArray("layers")
+            require(layers.length() in 1..4)
+            val decoded = List(layers.length()) { ForegroundStyle.read(layers.getJSONObject(it)) }
+            require(version == 2 || decoded.all { it.bodyOffsets.isEmpty() })
             return CompositeDesign(
                 BackgroundMode.valueOf(json.getString("background")), json.getInt("green"), json.getInt("solid"),
                 if (json.isNull("backgroundPhoto")) null else json.getLong("backgroundPhoto"),
                 json.getInt("width"), json.getInt("height"), json.getDouble("backgroundX").toFloat(),
                 json.getDouble("backgroundY").toFloat(), json.getDouble("backgroundScale").toFloat(),
-                List(layers.length()) { ForegroundStyle.read(layers.getJSONObject(it)) }, json.optBoolean("reviewed")
+                decoded, json.optBoolean("reviewed")
             )
         }
     }
@@ -293,8 +307,8 @@ internal class CompositeRenderer(private val context: Context, private val proje
                         1f, 0f, 0f, 0f, brightness + tone, 0f, 1f, 0f, 0f, brightness,
                         0f, 0f, 1f, 0f, brightness - tone, 0f, 0f, 0f, 1f, 0f
                     ))
-                    canvas.drawBitmap(layer, null,
-                        RectF(centerX - w / 2, centerY - h / 2, centerX + w / 2, centerY + h / 2), paint)
+                    drawBodyOffsets(canvas, layer,
+                        RectF(centerX - w / 2, centerY - h / 2, centerX + w / 2, centerY + h / 2), paint, style.bodyOffsets)
                 } finally { layer.recycle() }
             }
             return output

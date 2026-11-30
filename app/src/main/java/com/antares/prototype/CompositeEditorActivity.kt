@@ -4,10 +4,14 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.RectF
 import android.graphics.Color
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.text.InputType
 import android.view.MotionEvent
 import android.view.View
 import android.widget.ArrayAdapter
@@ -40,6 +44,7 @@ class CompositeEditorActivity : Activity() {
     private var backgroundTask = 0L
     private var project = 0L
     private var syncing = false
+    private var choosingBodyOffset = false
     private val undo = ArrayDeque<ForegroundStyle>()
     private val redo = ArrayDeque<ForegroundStyle>()
     private val pending = Runnable { render() }
@@ -142,6 +147,10 @@ class CompositeEditorActivity : Activity() {
         slider(controls, "Subject horizontal position", (style.x * 100).toInt()) { change { s -> s.copy(x = it / 100f) } }
         slider(controls, "Subject vertical position", (style.y * 100).toInt()) { change { s -> s.copy(y = it / 100f) } }
         slider(controls, "Subject scale", ((style.scale - 0.15f) / 1.85f * 100).toInt()) { change { s -> s.copy(scale = 0.15f + it / 100f * 1.85f) } }
+        if (!intent.getBooleanExtra("isolate", false)) {
+            button(controls, "Body geometry offsets") { chooseBodyOffset() }
+            if (style.bodyOffsets.isNotEmpty()) label(controls, "${style.bodyOffsets.size} body region adjustments")
+        }
         slider(controls, "Edge feathering", style.edge) { change { s -> s.copy(edge = it, reusedMask = null) } }
         slider(controls, "Subject lighting", style.light) { change { s -> s.copy(light = it) } }
         slider(controls, "Subject warmth", style.warmth) { change { s -> s.copy(warmth = it) } }
@@ -150,10 +159,10 @@ class CompositeEditorActivity : Activity() {
         button(controls, "Remove mask brush") { maskDialog(2) }
         button(controls, "Start a manual mask") { change(true) { it.copy(manualOnly = true, brushes = emptyList(), outline = emptyList(), reusedMask = null) }; maskDialog(1) }
         button(controls, "Undo mask change") {
-            if (undo.isNotEmpty()) { redo.addLast(design.layers[activeLayer]); setLayer(undo.removeLast()) }
+            if (undo.isNotEmpty()) { redo.addLast(design.layers[activeLayer]); setLayer(undo.removeLast().copy(bodyOffsets = design.layers[activeLayer].bodyOffsets)) }
         }
         button(controls, "Redo mask change") {
-            if (redo.isNotEmpty()) { undo.addLast(design.layers[activeLayer]); setLayer(redo.removeLast()) }
+            if (redo.isNotEmpty()) { undo.addLast(design.layers[activeLayer]); setLayer(redo.removeLast().copy(bodyOffsets = design.layers[activeLayer].bodyOffsets)) }
         }
         syncing = false
     }
@@ -167,6 +176,100 @@ class CompositeEditorActivity : Activity() {
     private fun setLayer(style: ForegroundStyle) {
         design = design.copy(layers = design.layers.toMutableList().apply { set(activeLayer, style) })
         schedule()
+    }
+
+    private fun chooseBodyOffset() {
+        val offsets = design.layers[activeLayer].bodyOffsets
+        if (offsets.isEmpty()) {
+            editBodyOffset(null)
+            return
+        }
+        val add = offsets.size < BodyOffset.MAX_REGIONS
+        val names = offsets.mapIndexed { index, offset -> "Region ${index + 1} · ${offset.description}" }.toMutableList()
+        if (add) names.add("Add body region")
+        AlertDialog.Builder(this).setTitle("Body geometry offsets")
+            .setItems(names.toTypedArray()) { _, index -> editBodyOffset(index.takeIf { it < offsets.size }) }
+            .setNegativeButton("Close", null).show()
+    }
+
+    private fun editBodyOffset(index: Int?) {
+        if (choosingBodyOffset) return
+        choosingBodyOffset = true
+        val layer = activeLayer
+        val style = design.layers[layer]
+        val offset = index?.let(style.bodyOffsets::get)
+        val reference = request.references[layer]
+        executor.execute {
+            val image = runCatching { renderer.cutout(reference, style) }
+            runOnUiThread {
+                if (isDestroyed || isFinishing || layer != activeLayer) {
+                    choosingBodyOffset = false
+                    image.getOrNull()?.recycle()
+                    return@runOnUiThread
+                }
+                image.fold(onSuccess = { showBodyOffsetDialog(index, offset, it) }, onFailure = {
+                    choosingBodyOffset = false
+                    status.text = it.message ?: "Confirm the cutout before choosing a body area."
+                })
+            }
+        }
+    }
+
+    private fun showBodyOffsetDialog(index: Int?, saved: BodyOffset?, cutout: Bitmap) {
+        val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), 0, dp(16), 0) }
+        label(body, "Drag a box around a body area, leaving room around its edges. Keep the face outside the box.")
+        val selector = BodyRegionView(this, cutout, saved?.region)
+        body.addView(selector, LinearLayout.LayoutParams(-1, dp(220)))
+        fun percentage(name: String, value: Int): EditText {
+            label(body, name)
+            return EditText(this).apply {
+                contentDescription = name
+                inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_SIGNED
+                setText(value.toString())
+                isSingleLine = true
+                body.addView(this)
+            }
+        }
+        val width = percentage("Width change (%)", saved?.widthPercent ?: 0)
+        val height = percentage("Height change (%)", saved?.heightPercent ?: 0)
+        val error = label(body, "")
+        val dialog = AlertDialog.Builder(this).setTitle("Body geometry offset")
+            .setView(ScrollView(this).apply { addView(body) })
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Apply", null)
+        if (index != null) dialog.setNeutralButton("Remove") { _, _ ->
+            change { style -> style.copy(bodyOffsets = style.bodyOffsets.filterIndexed { position, _ -> position != index }) }
+            fillControls()
+        }
+        dialog.create().apply {
+            setOnDismissListener {
+                choosingBodyOffset = false
+                cutout.recycle()
+            }
+            show()
+            getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                try {
+                    val region = requireNotNull(selector.region) { "Draw a box around the region to adjust." }
+                    require(region.right - region.left >= 0.03f && region.bottom - region.top >= 0.03f) {
+                        "Draw a larger box around the body area."
+                    }
+                    val x = width.text.toString().trim().toIntOrNull() ?: error("Enter a whole number for width.")
+                    val y = height.text.toString().trim().toIntOrNull() ?: error("Enter a whole number for height.")
+                    val adjustment = BodyOffset(region, x, y)
+                    change { style ->
+                        val regions = style.bodyOffsets.toMutableList()
+                        if (index == null) regions.add(adjustment) else regions[index] = adjustment
+                        style.copy(bodyOffsets = regions)
+                    }
+                    fillControls()
+                    dismiss()
+                } catch (failure: IllegalArgumentException) {
+                    error.text = failure.message
+                } catch (failure: IllegalStateException) {
+                    error.text = failure.message
+                }
+            }
+        }
     }
 
     private fun maskDialog(mode: Int) {
@@ -326,6 +429,68 @@ class CompositeEditorActivity : Activity() {
     private companion object { const val PICK_BACKGROUND = 31 }
 }
 
+
+private class BodyRegionView(context: android.content.Context, private val image: Bitmap, initial: Region?) : View(context) {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val bounds = RectF()
+    private var start: CompositePoint? = null
+    private var previous: Region? = initial
+    var region: Region? = initial
+        private set
+
+    init { contentDescription = "Draw a box on the isolated subject to choose a body area" }
+
+    override fun onDraw(canvas: Canvas) {
+        if (image.isRecycled) return
+        canvas.drawColor(Color.rgb(52, 56, 62))
+        val scale = minOf(width.toFloat() / image.width, height.toFloat() / image.height)
+        val w = image.width * scale
+        val h = image.height * scale
+        bounds.set((width - w) / 2, (height - h) / 2, (width + w) / 2, (height + h) / 2)
+        canvas.drawBitmap(image, null, bounds, paint)
+        region?.let {
+            paint.color = Color.YELLOW
+            paint.strokeWidth = 3f
+            paint.style = Paint.Style.STROKE
+            canvas.drawRect(bounds.left + it.left * w, bounds.top + it.top * h, bounds.left + it.right * w,
+                bounds.top + it.bottom * h, paint)
+            paint.style = Paint.Style.FILL
+        }
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (bounds.isEmpty) return false
+        val point = CompositePoint(((event.x - bounds.left) / bounds.width()).coerceIn(0f, 1f),
+            ((event.y - bounds.top) / bounds.height()).coerceIn(0f, 1f))
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                if (!bounds.contains(event.x, event.y)) return false
+                parent.requestDisallowInterceptTouchEvent(true)
+                previous = region
+                start = point
+            }
+            MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP -> start?.let {
+                val left = minOf(it.x, point.x)
+                val right = maxOf(it.x, point.x)
+                val top = minOf(it.y, point.y)
+                val bottom = maxOf(it.y, point.y)
+                if (right - left >= 0.02f && bottom - top >= 0.02f) region = Region(left, top, right, bottom)
+                if (event.actionMasked == MotionEvent.ACTION_UP) {
+                    start = null
+                    performClick()
+                }
+            }
+            MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> {
+                region = previous
+                start = null
+            }
+        }
+        invalidate()
+        return true
+    }
+
+    override fun performClick() = super.performClick()
+}
 
 internal fun chooseSavedComposite(activity: Activity, store: ProjectStore, project: Long, requestCode: Int) {
     val candidates = store.composites(project)
