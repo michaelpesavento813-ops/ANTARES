@@ -27,7 +27,6 @@ import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
-import com.google.mediapipe.framework.image.BitmapImageBuilder
 import com.google.mediapipe.tasks.core.BaseOptions
 import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarker
 import org.json.JSONArray
@@ -461,8 +460,7 @@ internal fun detectPeople(context: Context, bitmap: Bitmap): List<Region> {
         .setBaseOptions(BaseOptions.builder().setModelAssetPath("efficientdet_lite0.tflite").build())
         .setCategoryAllowlist(listOf("person")).setMaxResults(24).setScoreThreshold(0.37f).build()
     return ObjectDetector.createFromOptions(context, options).use { detector ->
-        val inferenceInput = requireNotNull(bitmap.copy(Bitmap.Config.ARGB_8888, false))
-        BitmapImageBuilder(inferenceInput).build().use { image ->
+        bitmap.withInferenceImage { image ->
             detector.detect(image).detections().mapNotNull {
                 val box = it.boundingBox()
                 runCatching {
@@ -494,26 +492,21 @@ internal fun detectSubjects(context: Context, bitmap: Bitmap): List<Region> {
     FaceLandmarker.createFromOptions(context, options).use { detector ->
         fun scan(window: Region) {
             val area = window.pixels(bitmap.width, bitmap.height)
-            val crop = Bitmap.createBitmap(bitmap, area.left, area.top, area.width(), area.height())
-            try {
-                BitmapImageBuilder(crop).build().use { image ->
-                    for (face in detector.detect(image).faceLandmarks()) {
-                        val left = face.minOf { it.x() }
-                        val right = face.maxOf { it.x() }
-                        val top = face.minOf { it.y() }
-                        val bottom = face.maxOf { it.y() }
-                        val marginX = (right - left) * 0.12f
-                        val marginY = (bottom - top) * 0.18f
-                        fun x(point: Float) = ((area.left + point * area.width()) / bitmap.width).coerceIn(0f, 1f)
-                        fun y(point: Float) = ((area.top + point * area.height()) / bitmap.height).coerceIn(0f, 1f)
-                        val box = runCatching {
-                            Region(x(left - marginX), y(top - marginY), x(right + marginX), y(bottom + marginY))
-                        }.getOrNull()
-                        if (box != null && proposals.none { it.overlapRatio(box) >= 0.35f }) proposals.add(box)
-                    }
+            bitmap.withInferenceImage(area) { image ->
+                for (face in detector.detect(image).faceLandmarks()) {
+                    val left = face.minOf { it.x() }
+                    val right = face.maxOf { it.x() }
+                    val top = face.minOf { it.y() }
+                    val bottom = face.maxOf { it.y() }
+                    val marginX = (right - left) * 0.12f
+                    val marginY = (bottom - top) * 0.18f
+                    fun x(point: Float) = ((area.left + point * area.width()) / bitmap.width).coerceIn(0f, 1f)
+                    fun y(point: Float) = ((area.top + point * area.height()) / bitmap.height).coerceIn(0f, 1f)
+                    val box = runCatching {
+                        Region(x(left - marginX), y(top - marginY), x(right + marginX), y(bottom + marginY))
+                    }.getOrNull()
+                    if (box != null && proposals.none { it.overlapRatio(box) >= 0.35f }) proposals.add(box)
                 }
-            } finally {
-                if (crop !== bitmap) crop.recycle()
             }
         }
 
@@ -569,7 +562,7 @@ private class SubjectView(context: Context, private val changed: () -> Unit) : V
     })
 
     fun swap(bitmap: Bitmap?, outlines: List<Region>) {
-        photo?.recycle()
+        // The render thread can still hold the old displayed bitmap.
         photo = bitmap
         candidates = outlines
         selection = null

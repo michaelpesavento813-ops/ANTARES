@@ -113,6 +113,7 @@ class AcceptanceRunner : Instrumentation() {
 
             val portraitImport = submit("import", portrait)
             await(portraitImport)
+            verifyImportedScanPreview(project, portraitImport)
             val scan = submit("scan", parent = imported)
             val preview = submit("png", parent = imported)
             await(scan)
@@ -472,7 +473,7 @@ class AcceptanceRunner : Instrumentation() {
             val firstPhoto = doc("antares-first.png", "image/png", bytes)
             verifyFirstPhoto(prefs, firstPhoto, bytes)
             check(read(firstPhoto).contentEquals(bytes))
-            report.putString("stream", "\nPASS: Android 15 import, new SUBJECT first-photo picker result and private staging, malformed isolation, exact match, no-face and 478-point inference, batch JSON/CSV/PNG readback, partial export recovery, occupied destination rejection, reopened queue, and 12 idle handoffs. Five backgrounds, native cutout, mask brushes, mask reuse, body geometry offsets, and signed age controls passed. Subject creation, rename, isolation, verified backup, truncated restore rollback, remapped restore and pending-delete rejection passed. Metric JSON import, incompatible evidence rejection, legacy migration, scoped persistence and byte-exact backup/restore passed. Native scan intake routing, camera URI import, mesh validation, scoping, source-unit measurement, JSON and CSV readback, and backup passed. Four workflow routes, cancellation, region-limited edits, two-face and 16-face isolation checks, and two-reference composite passed. Max normalized coordinate drift $maxDelta. Duration ${SystemClock.elapsedRealtime() - checkStarted} ms.\n")
+            report.putString("stream", "\nPASS: Android 15 import, new SUBJECT first-photo picker result and private staging, malformed isolation, exact match, no-face and 478-point inference, batch JSON/CSV/PNG readback, partial export recovery, occupied destination rejection, reopened queue, and 12 idle handoffs. Five backgrounds, native cutout, mask brushes, mask reuse, body geometry offsets, and signed age controls passed. Subject creation, rename, isolation, verified backup, truncated restore rollback, remapped restore and pending-delete rejection passed. Metric JSON import, incompatible evidence rejection, legacy migration, scoped persistence and byte-exact backup/restore passed. Native scan intake routing, camera URI import, mesh validation, scoping, source-unit measurement, JSON and CSV readback, and backup passed. Four workflow routes, imported-photo scan preview, cancellation, region-limited edits, immutable two-face and 16-face isolation checks, and two-reference composite passed. Max normalized coordinate drift $maxDelta. Duration ${SystemClock.elapsedRealtime() - checkStarted} ms.\n")
             finish(Activity.RESULT_OK, report)
         } catch (error: Throwable) {
             report.putString("stream", "\nFAIL: ${error.stackTraceToString()}\n")
@@ -673,8 +674,38 @@ class AcceptanceRunner : Instrumentation() {
         removeMonitor(mappingMonitor)
     }
 
+    private fun verifyImportedScanPreview(project: Long, photo: Long) {
+        val mapping = startActivitySync(Intent(targetContext, WorkflowActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            .putExtra("workflow", Workflow.SCAN.name).putExtra("project", project).putExtra("photo", photo))
+        try {
+            val deadline = SystemClock.elapsedRealtime() + 35_000
+            var displayed = false
+            while (!displayed && SystemClock.elapsedRealtime() < deadline) {
+                runOnMainSync {
+                    val content = mapping.findViewById<View>(android.R.id.content)
+                    val notices = view(content, "1 candidate outlines. Tap an outline or draw a region.")
+                    val photoView = view(content, "Photo with numbered subject outlines. Use the buttons below for selection.")
+                    if (notices != null && photoView != null && photoView.width > 0 && photoView.height > 0) {
+                        val rendered = Bitmap.createBitmap(photoView.width, photoView.height, Bitmap.Config.ARGB_8888)
+                        try {
+                            photoView.draw(Canvas(rendered))
+                            displayed = rendered.getPixel(rendered.width / 2, rendered.height / 2) != Color.rgb(26, 30, 36)
+                        } finally { rendered.recycle() }
+                    }
+                }
+                if (!displayed) SystemClock.sleep(100)
+            }
+            check(displayed) { "Imported portrait never rendered with its detected outline" }
+        } finally {
+            runOnMainSync { mapping.finish() }
+            waitForIdleSync()
+        }
+    }
+
     private fun view(parent: View, label: String): View? {
-        if (parent is TextView && parent.text.toString() == label) return parent
+        if ((parent is TextView && parent.text.toString() == label) ||
+            parent.contentDescription?.toString() == label) return parent
         if (parent is ViewGroup) for (index in 0 until parent.childCount) {
             view(parent.getChildAt(index), label)?.let { return it }
         }
@@ -694,7 +725,15 @@ class AcceptanceRunner : Instrumentation() {
                         val top = (index / columns) * tile
                         canvas.drawBitmap(original, null, android.graphics.Rect(left, top, left + tile, top + tile), null)
                     }
-                    val candidates = detectSubjects(targetContext, frame)
+                    val immutable = checkNotNull(frame.copy(Bitmap.Config.ARGB_8888, false))
+                    val candidates = try {
+                        val priorPixel = immutable.getPixel(0, 0)
+                        detectSubjects(targetContext, immutable).also {
+                            check(!immutable.isRecycled && immutable.getPixel(0, 0) == priorPixel) {
+                                "Face detection invalidated the imported photo"
+                            }
+                        }
+                    } finally { immutable.recycle() }
                     check(candidates.size >= columns * rows) {
                         "Expected ${columns * rows} crowd proposals, found ${candidates.size}"
                     }

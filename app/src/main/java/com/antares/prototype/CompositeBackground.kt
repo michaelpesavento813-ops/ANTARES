@@ -8,7 +8,6 @@ import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
-import com.google.mediapipe.framework.image.BitmapImageBuilder
 import com.google.mediapipe.framework.image.ByteBufferExtractor
 import com.google.mediapipe.tasks.components.containers.NormalizedKeypoint
 import com.google.mediapipe.tasks.core.BaseOptions
@@ -164,9 +163,7 @@ internal class CompositeRenderer(private val context: Context, private val proje
                 .setOutputConfidenceMasks(true).setOutputCategoryMask(false).build()
         ).also { segmenter = it }
         val point = NormalizedKeypoint.create(style.seed.x, style.seed.y)
-        // MPImage takes ownership of its bitmap. The crop is still needed for compositing.
-        val inferenceInput = requireNotNull(image.copy(Bitmap.Config.ARGB_8888, false))
-        val result = BitmapImageBuilder(inferenceInput).build().use {
+        val result = image.withInferenceImage {
             detector.segment(it, InteractiveSegmenterLegacy.RegionOfInterest.create(point))
         }
         val output = result.confidenceMasks().orElseThrow { IllegalStateException("No confidence mask was returned") }

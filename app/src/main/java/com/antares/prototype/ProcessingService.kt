@@ -18,7 +18,6 @@ import android.media.ExifInterface
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.AtomicFile
-import com.google.mediapipe.framework.image.BitmapImageBuilder
 import com.google.mediapipe.tasks.core.BaseOptions
 import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarker
 import org.json.JSONArray
@@ -172,20 +171,18 @@ private class Processor(private val context: Context, private val db: ProjectSto
         val photo = imported(task)
         val file = originalFile(context, requireNotNull(photo.hash))
         val bitmap = upright(file, 2048)
-        val request = task.input.takeIf { it.isNotEmpty() }?.let(WorkflowRequest::decode)
-        val region = request?.also {
-            require(it.flow == Workflow.SCAN && it.references.single().photoId == photo.id)
-        }?.references?.single()?.region
-        val area = region?.pixels(bitmap.width, bitmap.height)
-        val selected = if (area != null) Bitmap.createBitmap(bitmap, area.left, area.top, area.width(), area.height()) else bitmap
         val document = try {
+            val request = task.input.takeIf { it.isNotEmpty() }?.let(WorkflowRequest::decode)
+            val region = request?.also {
+                require(it.flow == Workflow.SCAN && it.references.single().photoId == photo.id)
+            }?.references?.single()?.region
+            val area = region?.pixels(bitmap.width, bitmap.height)
             val current = if (region == null) {
                 detector ?: createDetector(1).also { detector = it }
             } else {
                 subjectDetector ?: createDetector(2).also { subjectDetector = it }
             }
-            val image = BitmapImageBuilder(selected).build()
-            val faces = try { current.detect(image).faceLandmarks() } finally { image.close() }
+            val faces = bitmap.withInferenceImage(area) { current.detect(it).faceLandmarks() }
             require(faces.size < 2) { "The confirmed region still contains multiple faces. Select a smaller area" }
             val points = JSONArray()
             faces.firstOrNull()?.forEach { point ->
@@ -223,7 +220,6 @@ private class Processor(private val context: Context, private val db: ProjectSto
                 .put("projectId", task.projectId).put("batchId", task.id)
                 .put("results", JSONArray().put(record))
         } finally {
-            if (selected !== bitmap) selected.recycle()
             bitmap.recycle()
         }
         atomic(outputFile(context, task.id, "json")) { it.write(document.toString().toByteArray(Charsets.UTF_8)) }
