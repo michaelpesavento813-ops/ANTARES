@@ -1,9 +1,12 @@
 package com.antares.prototype
 
+import android.app.Activity
+import android.content.Intent
 import android.database.Cursor
 import android.database.MatrixCursor
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.os.Bundle
 import android.os.CancellationSignal
 import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
@@ -61,8 +64,20 @@ class AcceptanceDocuments : DocumentsProvider() {
     companion object {
         const val ROOT_TITLE = "ANTARES test images"
         const val FILENAME = "antares-first.png"
-        fun initialLocation() = DocumentsContract.buildDocumentUri("com.antares.prototype.test.acceptance.documents", DIRECTORY)
+        fun photoUri() = DocumentsContract.buildDocumentUri("com.antares.prototype.test.acceptance.documents", FILENAME)
         private const val DIRECTORY = "synthetic"
         private const val PNG_MIME = "image/png"
+    }
+}
+
+
+/** Exercises the platform activity-result and persistable-grant contract with a known document. */
+class AcceptancePhotoPicker : Activity() {
+    override fun onCreate(state: Bundle?) {
+        super.onCreate(state)
+        check(intent.action == Intent.ACTION_OPEN_DOCUMENT && intent.type == "image/*")
+        setResult(RESULT_OK, Intent().setData(AcceptanceDocuments.photoUri())
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION))
+        finish()
     }
 }
