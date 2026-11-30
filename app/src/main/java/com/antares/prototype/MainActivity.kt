@@ -32,10 +32,12 @@ class MainActivity : Activity() {
     private var photoId = 0L
     private var pendingResult = 0L
     private var pendingMetricSubject = 0L
+    private var pendingImportSubject = 0L
     private var lastUi: List<Any> = emptyList()
 
     private lateinit var projectLabel: Button
     private lateinit var filesMenu: Button
+    private lateinit var addPhotos: Button
     private lateinit var thumbnail: ImageView
     private val background = Executors.newSingleThreadExecutor()
     private var renderedPhoto = 0L
@@ -60,6 +62,7 @@ class MainActivity : Activity() {
         photoId = savedInstanceState?.getLong("photo") ?: settings.getLong("photo", 0L)
         pendingResult = savedInstanceState?.getLong("pending") ?: settings.getLong("pending", 0L)
         pendingMetricSubject = savedInstanceState?.getLong("pendingMetricSubject") ?: 0L
+        pendingImportSubject = savedInstanceState?.getLong("pendingImportSubject") ?: 0L
         archiveSubject = savedInstanceState?.getLong("archiveSubject") ?: settings.getLong("archiveSubject", 0L)
         deleteAfterBackup = savedInstanceState?.getBoolean("deleteAfterBackup") ?: settings.getBoolean("deleteAfterBackup", false)
 
@@ -102,11 +105,14 @@ class MainActivity : Activity() {
         screen.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
         setContentView(screen)
         photoLabel = text(body, "", 17f)
+        addPhotos = action(body, "Add photos") { pickPhotos() }
+        addPhotos.visibility = View.GONE
         thumbnail = ImageView(this).apply {
             scaleType = ImageView.ScaleType.FIT_CENTER
             contentDescription = "Active subject photograph preview"
             setOnClickListener { guarded { choosePhoto() } }
         }
+        thumbnail.visibility = View.GONE
         body.addView(thumbnail, LinearLayout.LayoutParams(-1, (245 * resources.displayMetrics.density).toInt()))
         filesMenu = action(body, "Photos and files") { openFilesMenu() }
         progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
@@ -141,6 +147,7 @@ class MainActivity : Activity() {
         outState.putLong("photo", photoId)
         outState.putLong("pending", pendingResult)
         outState.putLong("pendingMetricSubject", pendingMetricSubject)
+        outState.putLong("pendingImportSubject", pendingImportSubject)
         outState.putLong("archiveSubject", archiveSubject)
         outState.putBoolean("deleteAfterBackup", deleteAfterBackup)
         super.onSaveInstanceState(outState)
@@ -154,7 +161,10 @@ class MainActivity : Activity() {
             projectLabel.text = "Active SUBJECT ▾"
             projectLabel.contentDescription = "Active SUBJECT, none selected"
             photoLabel.text = "Select or create a subject."
+            addPhotos.visibility = View.GONE
+            thumbnail.visibility = View.GONE
             filesMenu.isEnabled = false
+            lastUi = emptyList()
             showPreview(null)
             if (!archiveBusy) {
                 progress.visibility = View.GONE
@@ -176,7 +186,9 @@ class MainActivity : Activity() {
         lastUi = key
         projectLabel.text = "SUBJECT · ${project.name}  ▾"
         projectLabel.contentDescription = "Active SUBJECT ${project.name}"
-        photoLabel.text = chosen?.let { "${it.label} · ${it.imageAlias}" } ?: "Add reference photos."
+        photoLabel.text = chosen?.let { "${it.label} · ${it.imageAlias}" } ?: "Add reference photos to ${project.name}."
+        addPhotos.visibility = if (chosen == null) View.VISIBLE else View.GONE
+        thumbnail.visibility = if (chosen == null) View.GONE else View.VISIBLE
         filesMenu.isEnabled = true
         showPreview(chosen)
         progress.visibility = if (queued > 0 || archiveBusy) View.VISIBLE else View.GONE
@@ -362,6 +374,7 @@ class MainActivity : Activity() {
         val scanReady = result("scan") != null || db.latestBatch(projectId) != null
         options.forEachIndexed { index, label ->
             menu.menu.add(0, index, index, label).isEnabled = when (index) {
+                1 -> db.photos(projectId).isNotEmpty()
                 2, 3 -> scanReady
                 4 -> result("png") != null
                 8 -> db.recent(projectId).any { it.status == "failed" }
@@ -434,7 +447,7 @@ class MainActivity : Activity() {
     private fun choosePhoto() {
         val photos = db.photos(projectId)
         if (photos.isEmpty()) {
-            message("Add photos first.")
+            pickPhotos()
             return
         }
         AlertDialog.Builder(this).setTitle("Choose imported photo")
@@ -450,11 +463,19 @@ class MainActivity : Activity() {
     }
 
     private fun pickPhotos() {
-        startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            type = "image/*"
-            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
-        }, IMPORT)
+        check(db.projects().any { it.id == projectId }) { "Select a SUBJECT before adding photos." }
+        pendingImportSubject = projectId
+        try {
+            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "image/*"
+                putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+            }, IMPORT)
+        } catch (error: android.content.ActivityNotFoundException) {
+            pendingImportSubject = 0
+            throw IllegalStateException("Android Files could not open. Enable the system Files app and try Add photos again.", error)
+        }
     }
 
     private fun launchWorkflow(workflow: Workflow) {
@@ -534,6 +555,7 @@ class MainActivity : Activity() {
     @Deprecated("Activity result callback for platform pickers")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        val importSubject = if (requestCode == IMPORT) pendingImportSubject.also { pendingImportSubject = 0 } else 0
         if (resultCode != RESULT_OK || data == null) return
         guarded {
             when (requestCode) {
@@ -568,15 +590,16 @@ class MainActivity : Activity() {
                     redraw()
                 }
                 IMPORT -> {
+                    check(db.projects().any { it.id == importSubject }) { "The original SUBJECT is unavailable. Select a SUBJECT and add the photos again." }
                     val uris = data.clipData?.let { clip ->
                         List(clip.itemCount) { clip.getItemAt(it).uri }
                     } ?: listOfNotNull(data.data)
                     for (uri in uris.distinct()) {
                         try {
                             keepAccess(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                            db.queue(projectId, "import", uri.toString(), documentName(this, uri))
+                            db.queue(importSubject, "import", uri.toString(), documentName(this, uri))
                         } catch (_: SecurityException) {
-                            db.fail(db.queue(projectId, "import", uri.toString(), "Import photo"),
+                            db.fail(db.queue(importSubject, "import", uri.toString(), "Import photo"),
                                 "Android could not retain access to this photo. Select it through a different Files provider.")
                         }
                     }

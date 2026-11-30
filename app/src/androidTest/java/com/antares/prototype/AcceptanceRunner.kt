@@ -10,6 +10,7 @@ import android.graphics.Color
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.view.View
+import android.view.accessibility.AccessibilityNodeInfo
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.TextView
@@ -51,11 +52,11 @@ class AcceptanceRunner : Instrumentation() {
                 fixture.recycle()
             }.toByteArray()
 
-            fun doc(name: String, mime: String, content: ByteArray? = null): Uri {
+            fun doc(name: String, mime: String, content: ByteArray? = null, folder: String = "Download/ANTARES acceptance"): Uri {
                 val values = ContentValues().apply {
                     put(MediaStore.MediaColumns.DISPLAY_NAME, name)
                     put(MediaStore.MediaColumns.MIME_TYPE, mime)
-                    put(MediaStore.MediaColumns.RELATIVE_PATH, "Download/ANTARES acceptance")
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, folder)
                 }
                 return requireNotNull(resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)).also {
                     owned.add(it)
@@ -69,6 +70,10 @@ class AcceptanceRunner : Instrumentation() {
             fun sha(value: ByteArray) = MessageDigest.getInstance("SHA-256").digest(value)
                 .joinToString("") { "%02x".format(it) }
 
+            val firstPhotoName = "antares-first-${System.nanoTime()}.png"
+            val firstPhotoUri = doc(firstPhotoName, "image/png", bytes, "Download/")
+            verifyFirstPhoto(mainActivity, subjectName, firstPhotoName, bytes)
+            check(read(firstPhotoUri).contentEquals(bytes))
             val source = doc("acceptance.png", "image/png", bytes)
             val portraitBytes = context.assets.open("astronaut.png").use { it.readBytes() }
             val portrait = doc("portrait.png", "image/png", portraitBytes)
@@ -459,7 +464,7 @@ class AcceptanceRunner : Instrumentation() {
             }
             check(read(source).contentEquals(bytes) && read(portrait).contentEquals(portraitBytes))
             check(read(planUri).contentEquals(planBytes) && read(meshUri).contentEquals(meshBytes))
-            report.putString("stream", "\nPASS: Android 15 import, malformed isolation, exact match, no-face and 478-point inference, batch JSON/CSV/PNG readback, partial export recovery, occupied destination rejection, reopened queue, and 12 idle handoffs. Five backgrounds, native cutout, mask brushes, mask reuse, and signed age controls passed. Subject creation, rename, isolation, verified backup, truncated restore rollback, remapped restore and pending-delete rejection passed. Metric JSON import, incompatible evidence rejection, legacy migration, scoped persistence and byte-exact backup/restore passed. Native scan intake routing, camera URI import, mesh validation, scoping, source-unit measurement, JSON and CSV readback, and backup passed. Four workflow routes, cancellation, region-limited edits, two-face and 16-face isolation checks, and two-reference composite passed. Max normalized coordinate drift $maxDelta. Duration ${SystemClock.elapsedRealtime() - checkStarted} ms.\n")
+            report.putString("stream", "\nPASS: Android 15 import, new SUBJECT first-photo selection through Android Files, malformed isolation, exact match, no-face and 478-point inference, batch JSON/CSV/PNG readback, partial export recovery, occupied destination rejection, reopened queue, and 12 idle handoffs. Five backgrounds, native cutout, mask brushes, mask reuse, and signed age controls passed. Subject creation, rename, isolation, verified backup, truncated restore rollback, remapped restore and pending-delete rejection passed. Metric JSON import, incompatible evidence rejection, legacy migration, scoped persistence and byte-exact backup/restore passed. Native scan intake routing, camera URI import, mesh validation, scoping, source-unit measurement, JSON and CSV readback, and backup passed. Four workflow routes, cancellation, region-limited edits, two-face and 16-face isolation checks, and two-reference composite passed. Max normalized coordinate drift $maxDelta. Duration ${SystemClock.elapsedRealtime() - checkStarted} ms.\n")
             finish(Activity.RESULT_OK, report)
         } catch (error: Throwable) {
             report.putString("stream", "\nFAIL: ${error.stackTraceToString()}\n")
@@ -475,6 +480,75 @@ class AcceptanceRunner : Instrumentation() {
         check(result.getString("calibrationStatus") == "uncalibrated")
         check(result.getString("physicalValidation") == "unverified")
         check(!result.has("physicalUnits"))
+    }
+
+    private fun verifyFirstPhoto(main: Activity, originalSubject: String, filename: String, bytes: ByteArray) {
+        val newSubject = "First photo ${System.nanoTime()}"
+        val ui = uiAutomation
+        fun find(node: AccessibilityNodeInfo, label: String): AccessibilityNodeInfo? {
+            if (listOf(node.text, node.contentDescription, node.hintText).any { it?.toString().equals(label, ignoreCase = true) }) return node
+            for (i in 0 until node.childCount) {
+                val child = node.getChild(i) ?: continue
+                find(child, label)?.let { return it }
+            }
+            return null
+        }
+        fun waitFor(label: String, maximumMillis: Long = 8_000): AccessibilityNodeInfo? {
+            val deadline = SystemClock.elapsedRealtime() + maximumMillis
+            do {
+                ui.rootInActiveWindow?.let { find(it, label) }?.let { return it }
+                SystemClock.sleep(80)
+            } while (SystemClock.elapsedRealtime() < deadline)
+            return null
+        }
+        fun click(node: AccessibilityNodeInfo) {
+            var item: AccessibilityNodeInfo? = node
+            while (item != null) {
+                if (item.isClickable && item.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return
+                item = item.parent
+            }
+            error("Can't click ${node.text ?: node.contentDescription}")
+        }
+        fun click(label: String) = click(requireNotNull(waitFor(label)) { "Missing Android control: $label" })
+        fun clickMain(label: String) = runOnMainSync {
+            val button = requireNotNull(view(main.findViewById(android.R.id.content), label) as? Button)
+            check(button.isShown && button.performClick()) { "Missing visible main-screen button: $label" }
+        }
+
+        clickMain("SUBJECT · $originalSubject  ▾")
+        click("Create SUBJECT")
+        val dialog = requireNotNull(waitFor("Subject name"))
+        check(dialog.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, newSubject)
+        }))
+        click("Create")
+        val subject = ProjectStore(targetContext).use { store -> store.projects().single { it.name == newSubject } }
+        check(ProjectStore(targetContext).use { it.photos(subject.id).isEmpty() })
+
+        clickMain("Add photos")
+        val recent = waitFor(filename, 4_000)
+        if (recent == null) {
+            val roots = waitFor("Show roots", 3_000) ?: waitFor("Show navigation roots", 3_000)
+                ?: error("Android Files did not show its navigation control")
+            click(roots)
+            click("Downloads")
+        }
+        click(filename)
+        val deadline = SystemClock.elapsedRealtime() + 18_000
+        var imported: ProjectStore.Task? = null
+        ProjectStore(targetContext).use { db ->
+            do {
+                imported = db.photos(subject.id).singleOrNull()
+                if (imported == null) SystemClock.sleep(100)
+            } while (imported == null && SystemClock.elapsedRealtime() < deadline)
+            val photo = requireNotNull(imported) { "First photo import did not finish: ${db.recent(subject.id)}" }
+            check(photo.label == filename && photo.bytes == bytes.size.toLong())
+            check(originalFile(targetContext, requireNotNull(photo.hash)).readBytes().contentEquals(bytes))
+            check(db.projects().filter { it.id != subject.id }.all { db.photos(it.id).none { p -> p.id == photo.id } })
+        }
+        clickMain("SUBJECT · $newSubject  ▾")
+        click(originalSubject)
+        waitForIdleSync()
     }
 
     private fun verifyWorkflowRoutes(main: Activity, subjectName: String) {
