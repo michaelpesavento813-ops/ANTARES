@@ -65,9 +65,6 @@ class AcceptanceRunner : Instrumentation() {
             fun sha(value: ByteArray) = MessageDigest.getInstance("SHA-256").digest(value)
                 .joinToString("") { "%02x".format(it) }
 
-            val firstPhoto = doc("antares-first.png", "image/png", bytes)
-            verifyFirstPhoto(prefs, firstPhoto, bytes)
-            check(read(firstPhoto).contentEquals(bytes))
             check(prefs.edit().putLong("project", active).remove("photo").commit())
             val mainActivity = startActivitySync(Intent(targetContext, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
@@ -472,6 +469,9 @@ class AcceptanceRunner : Instrumentation() {
             }
             check(read(source).contentEquals(bytes) && read(portrait).contentEquals(portraitBytes))
             check(read(planUri).contentEquals(planBytes) && read(meshUri).contentEquals(meshBytes))
+            val firstPhoto = doc("antares-first.png", "image/png", bytes)
+            verifyFirstPhoto(prefs, firstPhoto, bytes)
+            check(read(firstPhoto).contentEquals(bytes))
             report.putString("stream", "\nPASS: Android 15 import, new SUBJECT first-photo picker result and private staging, malformed isolation, exact match, no-face and 478-point inference, batch JSON/CSV/PNG readback, partial export recovery, occupied destination rejection, reopened queue, and 12 idle handoffs. Five backgrounds, native cutout, mask brushes, mask reuse, body geometry offsets, and signed age controls passed. Subject creation, rename, isolation, verified backup, truncated restore rollback, remapped restore and pending-delete rejection passed. Metric JSON import, incompatible evidence rejection, legacy migration, scoped persistence and byte-exact backup/restore passed. Native scan intake routing, camera URI import, mesh validation, scoping, source-unit measurement, JSON and CSV readback, and backup passed. Four workflow routes, cancellation, region-limited edits, two-face and 16-face isolation checks, and two-reference composite passed. Max normalized coordinate drift $maxDelta. Duration ${SystemClock.elapsedRealtime() - checkStarted} ms.\n")
             finish(Activity.RESULT_OK, report)
         } catch (error: Throwable) {
