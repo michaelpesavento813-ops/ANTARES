@@ -43,12 +43,25 @@ internal object ScanCaptures {
     fun sourceFile(context: Context, project: Long, uri: Uri): File? {
         if (uri.authority != "${context.packageName}.scan-capture") return null
         val name = uri.lastPathSegment.orEmpty()
-        require(ANGLE_FILE.matches(name)) { "Invalid camera photograph reference" }
+        require(ANGLE_FILE.matches(name) || STAGED_FILE.matches(name)) { "Invalid private photograph reference" }
         val file = File(directory(context, project), name)
-        require(uri(context, file) == uri) { "Camera photograph belongs to another SUBJECT" }
+        require(uri(context, file) == uri) { "Photograph belongs to another SUBJECT" }
         return file
     }
 
+    fun stagePickerPhoto(context: Context, project: Long, original: Uri): File {
+        val directory = directory(context, project)
+        check(directory.isDirectory || directory.mkdirs()) { "Could not open private photo storage." }
+        val target = File(directory, "PICKER-${UUID.randomUUID()}.img")
+        context.contentResolver.openInputStream(original)?.use { input ->
+            atomic(target) { output ->
+                copy(input, output, java.security.MessageDigest.getInstance("SHA-256"), 128L * 1024 * 1024)
+            }
+        } ?: error("Could not open the selected photo.")
+        return target
+    }
+
+    private val STAGED_FILE = Regex("PICKER-[0-9a-f-]{36}\\.img")
     val ANGLE_FILE = Regex("(FRONT|LEFT|RIGHT)-[0-9a-f-]{36}\\.jpg")
 }
 

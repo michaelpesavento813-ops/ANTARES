@@ -464,6 +464,7 @@ class MainActivity : Activity() {
 
     private fun pickPhotos() {
         check(db.projects().any { it.id == projectId }) { "Select a SUBJECT before adding photos." }
+        check(!archiveBusy) { "Wait for the current file operation before adding photos." }
         pendingImportSubject = projectId
         try {
             startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
@@ -594,16 +595,7 @@ class MainActivity : Activity() {
                     val uris = data.clipData?.let { clip ->
                         List(clip.itemCount) { clip.getItemAt(it).uri }
                     } ?: listOfNotNull(data.data)
-                    for (uri in uris.distinct()) {
-                        try {
-                            keepAccess(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                            db.queue(importSubject, "import", uri.toString(), documentName(this, uri))
-                        } catch (_: SecurityException) {
-                            db.fail(db.queue(importSubject, "import", uri.toString(), "Import photo"),
-                                "Android could not retain access to this photo. Select it through a different Files provider.")
-                        }
-                    }
-                    if (uris.isNotEmpty()) kick()
+                    if (uris.isNotEmpty()) queuePickedPhotos(importSubject, uris.distinct())
                 }
                 FOLDER -> {
                     val folder = data.data ?: return@guarded
@@ -630,6 +622,36 @@ class MainActivity : Activity() {
                 }
             }
         }
+    }
+
+    private fun queuePickedPhotos(subject: Long, photos: List<Uri>) {
+        val app = applicationContext
+        archiveWork("Adding photos…", {
+            ProjectStore(app).use { store ->
+                for (source in photos) {
+                    var staged: java.io.File? = null
+                    var label = "Import photo"
+                    try {
+                        require(source.scheme == "content") { "Choose a photo through Android Files." }
+                        label = documentName(app, source)
+                        val input = try {
+                            app.contentResolver.takePersistableUriPermission(source, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            source
+                        } catch (_: SecurityException) {
+                            val privateCopy = ScanCaptures.stagePickerPhoto(app, subject, source)
+                            staged = privateCopy
+                            ScanCaptures.uri(app, privateCopy)
+                        }
+                        store.queue(subject, "import", input.toString(), label)
+                    } catch (failure: Exception) {
+                        staged?.delete()
+                        val id = store.queue(subject, "import", source.toString(), label)
+                        store.fail(id, "${failure.message?.take(180) ?: "Could not read this photograph."} Choose the photo again through Android Files.")
+                    }
+                }
+            }
+            ProcessingService.schedule(app)
+        }) {}
     }
 
     private fun openExport() {

@@ -65,7 +65,9 @@ class AcceptanceRunner : Instrumentation() {
             fun sha(value: ByteArray) = MessageDigest.getInstance("SHA-256").digest(value)
                 .joinToString("") { "%02x".format(it) }
 
-            verifyFirstPhoto(prefs, bytes)
+            val firstPhoto = doc("antares-first.png", "image/png", bytes)
+            verifyFirstPhoto(prefs, firstPhoto, bytes)
+            check(read(firstPhoto).contentEquals(bytes))
             check(prefs.edit().putLong("project", active).remove("photo").commit())
             val mainActivity = startActivitySync(Intent(targetContext, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
@@ -470,7 +472,7 @@ class AcceptanceRunner : Instrumentation() {
             }
             check(read(source).contentEquals(bytes) && read(portrait).contentEquals(portraitBytes))
             check(read(planUri).contentEquals(planBytes) && read(meshUri).contentEquals(meshBytes))
-            report.putString("stream", "\nPASS: Android 15 import, new SUBJECT first-photo picker round trip and retained URI, malformed isolation, exact match, no-face and 478-point inference, batch JSON/CSV/PNG readback, partial export recovery, occupied destination rejection, reopened queue, and 12 idle handoffs. Five backgrounds, native cutout, mask brushes, mask reuse, body geometry offsets, and signed age controls passed. Subject creation, rename, isolation, verified backup, truncated restore rollback, remapped restore and pending-delete rejection passed. Metric JSON import, incompatible evidence rejection, legacy migration, scoped persistence and byte-exact backup/restore passed. Native scan intake routing, camera URI import, mesh validation, scoping, source-unit measurement, JSON and CSV readback, and backup passed. Four workflow routes, cancellation, region-limited edits, two-face and 16-face isolation checks, and two-reference composite passed. Max normalized coordinate drift $maxDelta. Duration ${SystemClock.elapsedRealtime() - checkStarted} ms.\n")
+            report.putString("stream", "\nPASS: Android 15 import, new SUBJECT first-photo picker result and private staging, malformed isolation, exact match, no-face and 478-point inference, batch JSON/CSV/PNG readback, partial export recovery, occupied destination rejection, reopened queue, and 12 idle handoffs. Five backgrounds, native cutout, mask brushes, mask reuse, body geometry offsets, and signed age controls passed. Subject creation, rename, isolation, verified backup, truncated restore rollback, remapped restore and pending-delete rejection passed. Metric JSON import, incompatible evidence rejection, legacy migration, scoped persistence and byte-exact backup/restore passed. Native scan intake routing, camera URI import, mesh validation, scoping, source-unit measurement, JSON and CSV readback, and backup passed. Four workflow routes, cancellation, region-limited edits, two-face and 16-face isolation checks, and two-reference composite passed. Max normalized coordinate drift $maxDelta. Duration ${SystemClock.elapsedRealtime() - checkStarted} ms.\n")
             finish(Activity.RESULT_OK, report)
         } catch (error: Throwable) {
             report.putString("stream", "\nFAIL: ${error.stackTraceToString()}\n")
@@ -515,7 +517,7 @@ class AcceptanceRunner : Instrumentation() {
         }
     }
 
-    private fun verifyFirstPhoto(prefs: SharedPreferences, bytes: ByteArray) {
+    private fun verifyFirstPhoto(prefs: SharedPreferences, source: Uri, bytes: ByteArray) {
         val newSubject = "First photo ${System.nanoTime()}"
         val subject = ProjectStore(targetContext).use { store ->
             val id = store.addProject(newSubject)
@@ -533,7 +535,8 @@ class AcceptanceRunner : Instrumentation() {
                     check(intent.type == "image/*" && Intent.CATEGORY_OPENABLE in intent.categories.orEmpty())
                     check(intent.getBooleanExtra(Intent.EXTRA_ALLOW_MULTIPLE, false))
                     opened = true
-                    intent.setClassName("com.antares.prototype.test", AcceptancePhotoPicker::class.java.name)
+                    return ActivityResult(Activity.RESULT_OK, Intent().setData(source)
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
                 }
                 return null
             }
@@ -548,7 +551,7 @@ class AcceptanceRunner : Instrumentation() {
             }
         } finally { removeMonitor(picker) }
         check(opened) { "Add photos did not request Android Files" }
-        val filename = AcceptanceDocuments.FILENAME
+        val filename = documentName(targetContext, source)
         val deadline = SystemClock.elapsedRealtime() + 18_000
         var imported: ProjectStore.Task? = null
         ProjectStore(targetContext).use { db ->
@@ -558,9 +561,7 @@ class AcceptanceRunner : Instrumentation() {
             } while (imported == null && SystemClock.elapsedRealtime() < deadline)
             val photo = requireNotNull(imported) { "First photo import did not finish: ${db.recent(subject)}" }
             check(photo.label == filename && photo.bytes == bytes.size.toLong())
-            check(targetContext.contentResolver.persistedUriPermissions.any {
-                it.uri == AcceptanceDocuments.photoUri() && it.isReadPermission
-            })
+            check(Uri.parse(photo.input).authority == "${targetContext.packageName}.scan-capture")
             check(originalFile(targetContext, requireNotNull(photo.hash)).readBytes().contentEquals(bytes))
             check(db.projects().filter { it.id != subject }.all { db.photos(it.id).none { p -> p.id == photo.id } })
         }
