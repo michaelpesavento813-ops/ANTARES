@@ -67,3 +67,11 @@
 
 
 The verified development candidate is 0.9.0-dev, built from `6a4bc3b243e99e0605ceb799bc64d8abc8c94e4b`. [Android 15 run 46225715227](https://github.com/michaelpesavento813-ops/ANTARES/actions/runs/46225715227) passed the full regression suite on the exact [APK package](https://github.com/michaelpesavento813-ops/ANTARES/actions/runs/46225715227/artifacts/15296330502). The next qualification checkpoint is real camera and Android Files operation on the physical SM-A146U, including interruption and large-mesh memory pressure. Independently measured calibrated evidence is required to evaluate the physical thresholds.
+
+## First photo and body offsets
+
+| ID | Severity | Reproduction and cause | Correction and evidence |
+| --- | --- | --- | --- |
+| A-009 | First-use blocker | Create a SUBJECT and tap the empty preview. It opened the chooser for already imported photos even though the SUBJECT had none. | A visible Add photos button opens Android Files directly. The picker result stays assigned to the originating SUBJECT. A readable photo is staged privately if its provider cannot grant lasting access. Run 46526768541 passed the fresh-SUBJECT regression. |
+
+The exact [0.10.0-dev candidate](https://github.com/michaelpesavento813-ops/ANTARES/actions/runs/46526768541/artifacts/15429587768) passed Android 15 emulator acceptance. The composite editor supports independently signed width and height adjustments for selected body areas. Physical Galaxy A14 checks remain open. See the [test report](TEST_REPORT.md#first-photo-import-and-body-geometry-offsets).
