@@ -52,11 +52,11 @@ class AcceptanceRunner : Instrumentation() {
                 fixture.recycle()
             }.toByteArray()
 
-            fun doc(name: String, mime: String, content: ByteArray? = null, folder: String = "Download/ANTARES acceptance"): Uri {
+            fun doc(name: String, mime: String, content: ByteArray? = null): Uri {
                 val values = ContentValues().apply {
                     put(MediaStore.MediaColumns.DISPLAY_NAME, name)
                     put(MediaStore.MediaColumns.MIME_TYPE, mime)
-                    put(MediaStore.MediaColumns.RELATIVE_PATH, folder)
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, "Download/ANTARES acceptance")
                 }
                 return requireNotNull(resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)).also {
                     owned.add(it)
@@ -70,10 +70,7 @@ class AcceptanceRunner : Instrumentation() {
             fun sha(value: ByteArray) = MessageDigest.getInstance("SHA-256").digest(value)
                 .joinToString("") { "%02x".format(it) }
 
-            val firstPhotoName = "antares-first-${System.nanoTime()}.png"
-            val firstPhotoUri = doc(firstPhotoName, "image/png", bytes, "Download/")
-            verifyFirstPhoto(mainActivity, subjectName, firstPhotoName, bytes)
-            check(read(firstPhotoUri).contentEquals(bytes))
+            verifyFirstPhoto(mainActivity, subjectName, bytes)
             val source = doc("acceptance.png", "image/png", bytes)
             val portraitBytes = context.assets.open("astronaut.png").use { it.readBytes() }
             val portrait = doc("portrait.png", "image/png", portraitBytes)
@@ -482,7 +479,7 @@ class AcceptanceRunner : Instrumentation() {
         check(!result.has("physicalUnits"))
     }
 
-    private fun verifyFirstPhoto(main: Activity, originalSubject: String, filename: String, bytes: ByteArray) {
+    private fun verifyFirstPhoto(main: Activity, originalSubject: String, bytes: ByteArray) {
         val newSubject = "First photo ${System.nanoTime()}"
         val ui = uiAutomation
         fun find(node: AccessibilityNodeInfo, label: String): AccessibilityNodeInfo? {
@@ -526,14 +523,14 @@ class AcceptanceRunner : Instrumentation() {
         check(ProjectStore(targetContext).use { it.photos(subject.id).isEmpty() })
 
         clickMain("Add photos")
-        val recent = waitFor(filename, 4_000)
-        if (recent == null) {
-            val roots = waitFor("Show roots", 3_000) ?: waitFor("Show navigation roots", 3_000)
-                ?: error("Android Files did not show its navigation control")
-            click(roots)
-            click("Downloads")
-        }
-        click(filename)
+        val roots = waitFor("Show roots", 3_000) ?: waitFor("Show navigation roots", 3_000)
+            ?: error("Android Files did not show its navigation control")
+        click(roots)
+        click(AcceptanceDocuments.ROOT_TITLE)
+        val filename = AcceptanceDocuments.FILENAME
+        click(requireNotNull(waitFor(filename, 4_000) ?: waitFor(filename.substringBeforeLast('.'), 4_000)) {
+            "Android Files did not show the test photograph"
+        })
         val deadline = SystemClock.elapsedRealtime() + 18_000
         var imported: ProjectStore.Task? = null
         ProjectStore(targetContext).use { db ->
