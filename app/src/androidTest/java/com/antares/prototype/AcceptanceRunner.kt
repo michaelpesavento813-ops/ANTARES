@@ -42,8 +42,6 @@ class AcceptanceRunner : Instrumentation() {
             check(prefs.edit().putLong("project", active).remove("photo").commit())
             val mainActivity = startActivitySync(Intent(targetContext, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            verifyWorkflowRoutes(mainActivity, subjectName)
-            verifyScanIntakeRoute(mainActivity, subjectName)
             check(android.os.Build.VERSION.SDK_INT == 35) { "Acceptance requires API 35" }
             val fixture = Bitmap.createBitmap(256, 256, Bitmap.Config.ARGB_8888)
             fixture.eraseColor(Color.rgb(30, 75, 105))
@@ -71,6 +69,8 @@ class AcceptanceRunner : Instrumentation() {
                 .joinToString("") { "%02x".format(it) }
 
             verifyFirstPhoto(mainActivity, subjectName, bytes)
+            verifyWorkflowRoutes(mainActivity, subjectName)
+            verifyScanIntakeRoute(mainActivity, subjectName)
             val source = doc("acceptance.png", "image/png", bytes)
             val portraitBytes = context.assets.open("astronaut.png").use { it.readBytes() }
             val portrait = doc("portrait.png", "image/png", portraitBytes)
@@ -542,10 +542,24 @@ class AcceptanceRunner : Instrumentation() {
             }
             error("Can't click ${node.text ?: node.contentDescription}")
         }
-        fun click(label: String) = click(requireNotNull(waitFor(label)) { "Missing Android control: $label" })
-        fun clickMain(label: String) = runOnMainSync {
-            val button = requireNotNull(view(main.findViewById(android.R.id.content), label) as? Button)
-            check(button.isShown && button.performClick()) { "Missing visible main-screen button: $label" }
+        fun controls(node: AccessibilityNodeInfo): Sequence<String> = sequence {
+            listOfNotNull(node.text, node.contentDescription, node.hintText).distinct().forEach { yield(it.toString()) }
+            for (i in 0 until node.childCount) node.getChild(i)?.let { yieldAll(controls(it)) }
+        }
+        fun click(label: String) = click(requireNotNull(waitFor(label)) {
+            "Missing Android control: $label. Active: ${ui.rootInActiveWindow?.let { controls(it).take(30).toList() }}"
+        })
+        fun clickMain(label: String) {
+            val deadline = SystemClock.elapsedRealtime() + 12_000
+            var clicked = false
+            do {
+                runOnMainSync {
+                    val button = view(main.findViewById(android.R.id.content), label) as? Button
+                    if (main.hasWindowFocus() && button?.isShown == true) clicked = button.performClick()
+                }
+                if (!clicked) SystemClock.sleep(80)
+            } while (!clicked && SystemClock.elapsedRealtime() < deadline)
+            check(clicked) { "Missing focused main-screen button: $label" }
         }
 
         clickMain("SUBJECT · $originalSubject  ▾")
