@@ -75,3 +75,11 @@ The verified development candidate is 0.9.0-dev, built from `6a4bc3b243e99e0605c
 | A-009 | First-use blocker | Create a SUBJECT and tap the empty preview. It opened the chooser for already imported photos even though the SUBJECT had none. | A visible Add photos button opens Android Files directly. The picker result stays assigned to the originating SUBJECT. A readable photo is staged privately if its provider cannot grant lasting access. Run 46526768541 passed the fresh-SUBJECT regression. |
 
 The exact [0.10.0-dev candidate](https://github.com/michaelpesavento813-ops/ANTARES/actions/runs/46526768541/artifacts/15429587768) passed Android 15 emulator acceptance. The composite editor supports independently signed width and height adjustments for selected body areas. Physical Galaxy A14 checks remain open. See the [test report](TEST_REPORT.md#first-photo-import-and-body-geometry-offsets).
+
+## Imported-photo scan crash
+
+| ID | Severity | Reproduction and cause | Correction and evidence |
+| --- | --- | --- | --- |
+| A-010 | Release blocker | Galaxy A14 reported repeated stops after importing a photo and attempting Deep Scan. The preview passed an immutable bitmap through a full-frame crop that could return the same bitmap. Closing MediaPipe's image container could then recycle the preview. | Give MediaPipe an owned crop or copy. Keep displayed bitmaps alive for the renderer. CI 46531604036 passed the imported-photo preview and two- and 16-face immutable bitmap regressions. The Galaxy A14 reproduction requires confirmation on the new build. |
+
+The exact [0.10.1-dev candidate](https://github.com/michaelpesavento813-ops/ANTARES/actions/runs/46531604036/artifacts/15431797955) passed Android 15 emulator acceptance. Back up existing SUBJECTs before replacing a prior development APK signed by a different certificate. See the [test report](TEST_REPORT.md#deep-scan-imported-photo-crash).
