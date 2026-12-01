@@ -54,8 +54,53 @@ internal data class Region(val left: Float, val top: Float, val right: Float, va
     }
 }
 
-internal data class SubjectReference(val photoId: Long, val region: Region) {
-    fun json() = JSONObject().put("photoId", photoId).put("region", region.json())
+internal data class SubjectReference(
+    val photoId: Long,
+    val region: Region,
+    val target: CompositePoint? = null,
+    val bystanders: List<CompositePoint> = emptyList()
+) {
+    init {
+        require(bystanders.size <= 64 && (target != null || bystanders.isEmpty()))
+    }
+
+    fun json() = JSONObject().put("photoId", photoId).put("region", region.json()).apply {
+        if (target != null) {
+            put("target", target.json())
+            put("bystanders", JSONArray(bystanders.map { it.json() }))
+        }
+    }
+
+    companion object {
+        fun read(row: JSONObject): SubjectReference {
+            val others = row.optJSONArray("bystanders") ?: JSONArray()
+            require(others.length() <= 64)
+            return SubjectReference(row.getLong("photoId"), Region.read(row.getJSONArray("region")),
+                row.optJSONArray("target")?.let(CompositePoint::read),
+                List(others.length()) { CompositePoint.read(others.getJSONArray(it)) })
+        }
+    }
+}
+
+internal fun Region.center() = CompositePoint((left + right) / 2, (top + bottom) / 2)
+
+internal fun cutoutReference(
+    photoId: Long, selection: Region, chosen: Region, faces: List<Region>, bodies: List<Region>
+): SubjectReference {
+    val target = chosen.center()
+    val crop = if (selection != chosen && selection.contains(target.x, target.y)) selection else {
+        val body = bodies.filter { it.contains(target.x, target.y) }
+            .minByOrNull { (it.right - it.left) * (it.bottom - it.top) }
+        if (body == null) Region(0f, 0f, 1f, 1f)
+        else Region(minOf(body.left, chosen.left), minOf(body.top, chosen.top),
+            maxOf(body.right, chosen.right), maxOf(body.bottom, chosen.bottom))
+    }
+    fun relative(point: CompositePoint) = CompositePoint(
+        ((point.x - crop.left) / (crop.right - crop.left)).coerceIn(0f, 1f),
+        ((point.y - crop.top) / (crop.bottom - crop.top)).coerceIn(0f, 1f))
+    val others = faces.asSequence().filter { it != chosen }.map(Region::center)
+        .filter { crop.contains(it.x, it.y) }.take(64).map(::relative).toList()
+    return SubjectReference(photoId, crop, relative(target), others)
 }
 
 internal data class WorkflowRequest(
@@ -83,10 +128,7 @@ internal data class WorkflowRequest(
             val refs = doc.getJSONArray("references")
             return WorkflowRequest(
                 Workflow.valueOf(doc.getString("workflow")),
-                List(refs.length()) {
-                    val row = refs.getJSONObject(it)
-                    SubjectReference(row.getLong("photoId"), Region.read(row.getJSONArray("region")))
-                },
+                List(refs.length()) { SubjectReference.read(refs.getJSONObject(it)) },
                 doc.getInt("settings"), doc.getInt("amount"),
                 doc.optJSONObject("composite")?.let(CompositeDesign::read),
                 doc.optJSONObject("age")?.let(AgeDesign::read)

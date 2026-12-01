@@ -265,7 +265,10 @@ internal class CompositeRenderer(private val context: Context, private val proje
         return Bitmap.createBitmap(values, image.width, image.height, Bitmap.Config.ARGB_8888)
     }
 
-    fun render(references: List<SubjectReference>, design: CompositeDesign, preview: Boolean = false): Bitmap {
+    fun render(
+        references: List<SubjectReference>, design: CompositeDesign, preview: Boolean = false,
+        onWarning: (String) -> Unit = {}
+    ): Bitmap {
         require(references.size == design.layers.size)
         val requiredSources = references.map { it.photoId }.toSet() + listOfNotNull(design.backgroundPhoto)
         val expired = sources.keys.filter { it !in requiredSources }
@@ -293,6 +296,9 @@ internal class CompositeRenderer(private val context: Context, private val proje
                 val style = design.layers[index]
                 val layer = cutout(reference, style)
                 try {
+                    cutoutIssue(reference, layer)?.let { issue ->
+                        if (preview) onWarning(issue) else error(issue)
+                    }
                     val scale = minOf(width.toFloat() / layer.width, height.toFloat() / layer.height) * style.scale
                     val w = layer.width * scale
                     val h = layer.height * scale
@@ -330,5 +336,20 @@ internal class CompositeRenderer(private val context: Context, private val proje
         crops.values.forEach { it.recycle() }
         sources.values.forEach { it.recycle() }
         db.close()
+    }
+}
+
+
+internal fun cutoutIssue(reference: SubjectReference, layer: Bitmap): String? {
+    fun alpha(point: CompositePoint) = Color.alpha(layer.getPixel(
+        (point.x * layer.width).toInt().coerceIn(0, layer.width - 1),
+        (point.y * layer.height).toInt().coerceIn(0, layer.height - 1)
+    ))
+    val selected = reference.target ?: return null
+    return when {
+        alpha(selected) < 128 -> "The cutout missed the chosen face. Use Add mask brush to restore it."
+        reference.bystanders.any { alpha(it) > 32 } ->
+            "The cutout includes another face. Use Remove mask brush, then check the preview again."
+        else -> null
     }
 }

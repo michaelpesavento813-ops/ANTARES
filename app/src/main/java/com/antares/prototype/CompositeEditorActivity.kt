@@ -118,7 +118,8 @@ class CompositeEditorActivity : Activity() {
         controls = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         body.addView(controls)
         fillControls()
-        build = button(body, "Confirm cutouts and render PNG") {
+        val saveLabel = if (intent.getBooleanExtra("isolate", false)) "Save isolated subject" else "Confirm cutouts and render PNG"
+        build = button(frame, saveLabel) {
             build.isEnabled = false
             try {
                 val checked = request.copy(composite = design.copy(reviewed = true))
@@ -339,7 +340,10 @@ class CompositeEditorActivity : Activity() {
         val snapshot = design
         status.text = "Updating preview…"
         executor.execute {
-            val rendered = runCatching { renderer.render(request.references, snapshot, preview = true) }
+            var warning: String? = null
+            val rendered = runCatching { renderer.render(request.references, snapshot, preview = true) {
+                if (warning == null) warning = it
+            } }
             runOnUiThread {
                 if (version != token || isDestroyed) { rendered.getOrNull()?.recycle(); return@runOnUiThread }
                 rendered.fold(onSuccess = {
@@ -347,8 +351,10 @@ class CompositeEditorActivity : Activity() {
                     bitmap?.recycle()
                     bitmap = it
                     preview.setImageBitmap(it)
-                    status.text = "Inspect all cutouts. Correct incomplete or wrong regions before confirming."
-                    build.isEnabled = true
+                    status.text = warning ?: if (intent.getBooleanExtra("isolate", false)) {
+                        "Check that only your chosen person is visible, then tap Save isolated subject."
+                    } else "Inspect all cutouts. Correct incomplete or wrong regions before confirming."
+                    build.isEnabled = warning == null
                 }, onFailure = {
                     preview.setImageDrawable(null)
                     status.text = "${it.message ?: "Cutout failed"} Retarget or manually correct the mask."

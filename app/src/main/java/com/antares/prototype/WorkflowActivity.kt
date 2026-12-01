@@ -50,6 +50,9 @@ class WorkflowActivity : Activity() {
     private var processing = false
     private var initialSelection: Region? = null
     private val references = mutableListOf<SubjectReference>()
+    private var detectedFaces = emptyList<Region>()
+    private var detectedBodies = emptyList<Region>()
+    private var editingReference: SubjectReference? = null
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
@@ -60,10 +63,10 @@ class WorkflowActivity : Activity() {
         state?.getString("references")?.let { text ->
             val rows = JSONArray(text)
             repeat(rows.length()) { index ->
-                val row = rows.getJSONObject(index)
-                references.add(SubjectReference(row.getLong("photoId"), Region.read(row.getJSONArray("region"))))
+                references.add(SubjectReference.read(rows.getJSONObject(index)))
             }
         }
+        editingReference = state?.getString("editingReference")?.let { SubjectReference.read(org.json.JSONObject(it)) }
         val scroll = ScrollView(this)
         root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -101,13 +104,14 @@ class WorkflowActivity : Activity() {
         }
         progress = label("Choose the subject before starting.", 16f)
         button("Choose photograph") { pickPhoto() }
-        preview = SubjectView(this) { updateStatus() }
+        preview = SubjectView(this) { editingReference = null; updateStatus() }
         preview.contentDescription = "Photo with numbered subject outlines. Use the buttons below for selection."
         root.addView(preview, LinearLayout.LayoutParams(-1, (365 * resources.displayMetrics.density).toInt()))
         val controls = LinearLayout(this)
         root.addView(controls)
         button("Choose outline", controls) { preview.manual = false; chooseCandidate() }
         button("Draw region", controls) {
+            editingReference = null
             preview.manual = true
             preview.selection = null
             preview.invalidate()
@@ -140,18 +144,7 @@ class WorkflowActivity : Activity() {
             confirmSelection()
         }
         if (workflow == Workflow.REPAIR || workflow == Workflow.COMPOSITE) {
-            button("Isolate Subject") {
-                val selected = preview.selection
-                if (processing || selected == null || !isolatedRegion(selected, preview.candidates)) {
-                    alert("Select one subject", "Choose or draw a region containing the intended subject before isolating.")
-                } else {
-                    val reference = SubjectReference(photoId, selected)
-                    AlertDialog.Builder(this).setTitle("Confirm subject for isolation")
-                        .setMessage("Inspect the region and confirm it contains the intended subject.")
-                        .setNegativeButton("Cancel", null)
-                        .setPositiveButton("Isolate Subject") { _, _ -> openComposite(listOf(reference), true) }.show()
-                }
-            }
+            button("Isolate Subject", screen) { selectCutoutTarget { openComposite(listOf(it), true) } }
         }
         if (workflow == Workflow.COMPOSITE) {
             button("Use saved isolation or composite") { chooseSavedComposite(this, store, projectId, 21) }
@@ -168,6 +161,7 @@ class WorkflowActivity : Activity() {
         if (!::preview.isInitialized) return
         state.putString("selected", preview.selection?.json()?.toString())
         state.putString("references", JSONArray(references.map { it.json() }).toString())
+        state.putString("editingReference", editingReference?.json()?.toString())
         state.putInt("mode", choices.checkedRadioButtonId)
         state.putInt("amount", amount.progress)
         if (::ageYears.isInitialized) {
@@ -194,6 +188,7 @@ class WorkflowActivity : Activity() {
         AlertDialog.Builder(this).setTitle("Choose photograph")
             .setItems(photos.map { it.label }.toTypedArray()) { _, index ->
                 initialSelection = null
+                editingReference = null
                 loadPhoto(photos[index].id)
             }.show()
     }
@@ -202,21 +197,27 @@ class WorkflowActivity : Activity() {
         val photo = store.task(id)?.takeIf { it.kind == "import" && it.status == "done" && it.projectId == projectId } ?: return
         photoId = id
         processing = true
+        detectedFaces = emptyList()
+        detectedBodies = emptyList()
         preview.swap(null, emptyList())
         updateStatus()
         val attempt = ++session
         decoder.execute {
             var bitmap: Bitmap? = null
             var outlines = emptyList<Region>()
+            var faces = emptyList<Region>()
+            var bodies = emptyList<Region>()
             var failure: String? = null
             try {
                 bitmap = upright(originalFile(this, requireNotNull(photo.hash)), 1024)
                 outlines = try {
-                    val faces = detectSubjects(this, bitmap)
+                    faces = detectSubjects(this, bitmap)
                     if (workflow == Workflow.COMPOSITE || workflow == Workflow.REPAIR) {
-                        val bodies = detectPeople(this, bitmap)
-                        bodies + faces.filter { face ->
-                            bodies.none { body -> body.contains((face.left + face.right) / 2f, (face.top + face.bottom) / 2f) }
+                        bodies = runCatching { detectPeople(this, bitmap) }.getOrDefault(emptyList())
+                        if (workflow == Workflow.COMPOSITE && faces.isNotEmpty()) faces
+                        else bodies + faces.filter { face ->
+                            val center = face.center()
+                            bodies.none { body -> body.contains(center.x, center.y) }
                         }
                     } else faces
                 } catch (_: Exception) {
@@ -232,6 +233,8 @@ class WorkflowActivity : Activity() {
                     bitmap?.recycle()
                 } else {
                     processing = false
+                    detectedFaces = faces
+                    detectedBodies = bodies
                     preview.swap(bitmap, outlines)
                     preview.selection = initialSelection
                     initialSelection = null
@@ -250,6 +253,7 @@ class WorkflowActivity : Activity() {
         }
         AlertDialog.Builder(this).setTitle("Choose outline")
             .setItems(candidates.indices.map { "Subject ${it + 1}" }.toTypedArray()) { _, index ->
+                editingReference = null
                 preview.selection = candidates[index]
                 preview.invalidate()
                 updateStatus()
@@ -259,10 +263,15 @@ class WorkflowActivity : Activity() {
     private fun updateStatus(message: String? = null) {
         val selected = preview.selection
         val isolated = selected != null && isolatedRegion(selected, preview.candidates)
-        confirm.isEnabled = !processing && isolated && (workflow != Workflow.COMPOSITE || references.size < 4)
+        confirm.isEnabled = !processing && if (workflow == Workflow.COMPOSITE) {
+            selected != null && (detectedFaces.isNotEmpty() || isolated) && references.size < 4
+        } else isolated
         val detail = when {
             processing -> "Looking for visible faces…"
             message != null -> message
+            workflow == Workflow.COMPOSITE && selected != null && detectedFaces.isNotEmpty() ->
+                "Tap Isolate Subject to preview the cutout."
+            workflow == Workflow.COMPOSITE && detectedFaces.isNotEmpty() -> "Tap the face of the person you want to keep."
             selected != null && !isolated -> "Selection overlaps multiple outlines. Zoom and draw a smaller region."
             selected != null -> "Confirm that the outlined area contains only the intended subject."
             !preview.hasPhoto -> "Choose an imported photograph."
@@ -274,17 +283,53 @@ class WorkflowActivity : Activity() {
     }
 
     private fun confirmSelection() {
-        val selected = preview.selection ?: return
-        if (!isolatedRegion(selected, preview.candidates)) return
-        val region = SubjectReference(photoId, selected)
         if (workflow == Workflow.COMPOSITE) {
             if (references.size >= 4 || references.any { it.photoId == photoId }) return
-            references.add(region)
-            photoId = 0
-            preview.swap(null, emptyList())
-            updateStatus()
+            selectCutoutTarget { reference ->
+                references.add(reference)
+                photoId = 0
+                editingReference = null
+                detectedFaces = emptyList()
+                detectedBodies = emptyList()
+                preview.swap(null, emptyList())
+                updateStatus()
+            }
         } else {
-            submit(listOf(region))
+            val selected = preview.selection ?: return
+            if (isolatedRegion(selected, preview.candidates)) submit(listOf(SubjectReference(photoId, selected)))
+        }
+    }
+
+    private fun selectCutoutTarget(ready: (SubjectReference) -> Unit) {
+        if (processing || !preview.hasPhoto) {
+            alert("Choose a photograph", if (processing) "Wait for the photograph to finish opening." else "Tap Choose photograph first.")
+            return
+        }
+        val selected = preview.selection
+        editingReference?.let { ready(it); return }
+        val faces = detectedFaces
+        val inside = selected?.let { region -> faces.filter {
+            val point = it.center()
+            region.contains(point.x, point.y)
+        } }.orEmpty()
+        fun choose(face: Region) {
+            ready(cutoutReference(photoId, selected ?: face, face, faces, detectedBodies))
+        }
+        if (inside.size == 1) {
+            choose(inside.single())
+        } else if (faces.isNotEmpty()) {
+            val offered = inside.ifEmpty { faces }
+            val labels = offered.map { face ->
+                val index = faces.indexOf(face) + 1
+                if (workflow == Workflow.COMPOSITE) "Person $index" else "Face $index from the left"
+            }
+            AlertDialog.Builder(this).setTitle("Which person should ANTARES keep?")
+                .setItems(labels.toTypedArray()) { _, index -> choose(offered[index]) }
+                .setNegativeButton("Cancel", null).show()
+        } else if (selected != null && isolatedRegion(selected, preview.candidates)) {
+            ready(SubjectReference(photoId, selected))
+        } else {
+            alert("Choose one person", "Tap Choose outline or Draw region to trace one person. Then tap Isolate Subject again.")
         }
     }
 
@@ -298,6 +343,7 @@ class WorkflowActivity : Activity() {
             .setItems(labels.toTypedArray()) { _, index ->
                 val removed = references.removeAt(index)
                 initialSelection = removed.region
+                editingReference = removed
                 loadPhoto(removed.photoId)
             }.setNegativeButton("Close", null).show()
     }
@@ -334,7 +380,8 @@ class WorkflowActivity : Activity() {
         val layers = refs.indices.map { index ->
             val position = (index + 0.5f) / refs.size
             ForegroundStyle(if (settings == 0) position else 0.5f,
-                if (settings == 1) position else 0.5f, scale = if (refs.size == 1) 0.85f else 0.72f / refs.size)
+                if (settings == 1) position else 0.5f, scale = if (refs.size == 1) 0.85f else 0.72f / refs.size,
+                seed = refs[index].target ?: CompositePoint(0.5f, 0.5f))
         }
         val request = WorkflowRequest(Workflow.COMPOSITE, refs, settings, 50,
             composite = CompositeDesign(mode = background, layers = layers))

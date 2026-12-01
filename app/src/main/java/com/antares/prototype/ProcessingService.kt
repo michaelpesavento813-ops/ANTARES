@@ -256,6 +256,7 @@ private class Processor(private val context: Context, private val db: ProjectSto
                 request.references.forEachIndexed { index, reference ->
                     val cutout = renderer.cutout(reference, design.layers[index])
                     try {
+                        cutoutIssue(reference, cutout)?.let { error(it) }
                         val mask = Bitmap.createBitmap(cutout.width, cutout.height, Bitmap.Config.ARGB_8888)
                         try {
                             Canvas(mask).apply {

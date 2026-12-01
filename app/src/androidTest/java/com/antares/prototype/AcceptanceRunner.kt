@@ -248,6 +248,7 @@ class AcceptanceRunner : Instrumentation() {
                 finally { corrected.recycle() }
             }
             verifyBodyOffsetPixels()
+            verifyOverlappingIsolation(imported)
             val geometry = BodyOffset(Region(0.15f, 0.30f, 0.85f, 0.78f), 22, -11)
             val offsetDesign = proof.copy(mode = BackgroundMode.TRANSPARENT,
                 layers = listOf(manualLayer.copy(bodyOffsets = listOf(geometry))))
@@ -473,7 +474,7 @@ class AcceptanceRunner : Instrumentation() {
             val firstPhoto = doc("antares-first.png", "image/png", bytes)
             verifyFirstPhoto(prefs, firstPhoto, bytes)
             check(read(firstPhoto).contentEquals(bytes))
-            report.putString("stream", "\nPASS: Android 15 import, new SUBJECT first-photo picker result and private staging, malformed isolation, exact match, no-face and 478-point inference, batch JSON/CSV/PNG readback, partial export recovery, occupied destination rejection, reopened queue, and 12 idle handoffs. Five backgrounds, native cutout, mask brushes, mask reuse, body geometry offsets, and signed age controls passed. Subject creation, rename, isolation, verified backup, truncated restore rollback, remapped restore and pending-delete rejection passed. Metric JSON import, incompatible evidence rejection, legacy migration, scoped persistence and byte-exact backup/restore passed. Native scan intake routing, camera URI import, mesh validation, scoping, source-unit measurement, JSON and CSV readback, and backup passed. Four workflow routes, imported-photo scan preview, cancellation, region-limited edits, immutable two-face and 16-face isolation checks, and two-reference composite passed. Max normalized coordinate drift $maxDelta. Duration ${SystemClock.elapsedRealtime() - checkStarted} ms.\n")
+            report.putString("stream", "\nPASS: Android 15 import, new SUBJECT first-photo picker result and private staging, malformed isolation, exact match, no-face and 478-point inference, batch JSON/CSV/PNG readback, partial export recovery, occupied destination rejection, reopened queue, and 12 idle handoffs. Five backgrounds, native cutout, mask brushes, mask reuse, overlapping isolation target and bystander checks, body geometry offsets, and signed age controls passed. Subject creation, rename, isolation, verified backup, truncated restore rollback, remapped restore and pending-delete rejection passed. Metric JSON import, incompatible evidence rejection, legacy migration, scoped persistence and byte-exact backup/restore passed. Native scan intake routing, camera URI import, mesh validation, scoping, source-unit measurement, JSON and CSV readback, and backup passed. Four workflow routes, imported-photo scan preview, cancellation, region-limited edits, immutable two-face and 16-face isolation checks, and two-reference composite passed. Max normalized coordinate drift $maxDelta. Duration ${SystemClock.elapsedRealtime() - checkStarted} ms.\n")
             finish(Activity.RESULT_OK, report)
         } catch (error: Throwable) {
             report.putString("stream", "\nFAIL: ${error.stackTraceToString()}\n")
@@ -489,6 +490,38 @@ class AcceptanceRunner : Instrumentation() {
         check(result.getString("calibrationStatus") == "uncalibrated")
         check(result.getString("physicalValidation") == "unverified")
         check(!result.has("physicalUnits"))
+    }
+
+    private fun verifyOverlappingIsolation(photo: Long) {
+        val left = Region(0.20f, 0.16f, 0.40f, 0.36f)
+        val right = Region(0.46f, 0.16f, 0.66f, 0.36f)
+        val leftBody = Region(0.05f, 0.1f, 0.60f, 0.94f)
+        val rightBody = Region(0.36f, 0.1f, 0.95f, 0.94f)
+        val broadSelection = Region(0.05f, 0.11f, 0.91f, 0.92f)
+        val faces = listOf(left, right)
+        val bodies = listOf(leftBody, rightBody)
+        check(!isolatedRegion(broadSelection, bodies))
+        val reference = cutoutReference(photo, broadSelection, left, faces, bodies)
+        val automatic = cutoutReference(photo, left, left, faces, bodies)
+        check(automatic.region == leftBody && automatic.bystanders.size == 1)
+        val other = cutoutReference(photo, broadSelection, right, faces, bodies)
+        check(reference.region == broadSelection && reference.target != other.target)
+        check(reference.bystanders == listOf(other.target) && other.bystanders == listOf(reference.target))
+        val design = CompositeDesign(layers = listOf(ForegroundStyle(0.5f, 0.5f, seed = requireNotNull(reference.target))))
+        val work = WorkflowRequest(Workflow.COMPOSITE, listOf(reference), 0, 50, composite = design)
+        check(WorkflowRequest.decode(work.encode()) == work)
+        val layer = Bitmap.createBitmap(128, 128, Bitmap.Config.ARGB_8888)
+        try {
+            val selected = requireNotNull(reference.target)
+            val excluded = reference.bystanders.single()
+            fun opaque(point: CompositePoint) = layer.setPixel((point.x * 128).toInt(), (point.y * 128).toInt(), Color.WHITE)
+            check(cutoutIssue(reference, layer)?.contains("missed") == true)
+            opaque(selected)
+            check(cutoutIssue(reference, layer) == null)
+            opaque(excluded)
+            check(cutoutIssue(reference, layer)?.contains("another face") == true)
+            check(cutoutIssue(other, layer)?.contains("another face") == true)
+        } finally { layer.recycle() }
     }
 
     private fun verifyBodyOffsetPixels() {
@@ -583,6 +616,10 @@ class AcceptanceRunner : Instrumentation() {
                 val contents = screen.findViewById<View>(android.R.id.content)
                 check(view(contents, workflow.title) is TextView)
                 check(view(contents, "SUBJECT · $subjectName") is TextView)
+                if (workflow in listOf(Workflow.REPAIR, Workflow.COMPOSITE)) {
+                    val isolate = view(contents, "Isolate Subject")
+                    check(isolate is Button && isolate.parent === contents.let { (it as ViewGroup).getChildAt(0) })
+                }
                 val action = if (workflow == Workflow.COMPOSITE) "Confirm and add reference" else "Confirm subject and start"
                 check(view(contents, action)?.isEnabled == false)
                 requireNotNull(view(contents, "Cancel workflow") as? Button).performClick()
