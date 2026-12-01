@@ -83,3 +83,13 @@ The exact [0.10.0-dev candidate](https://github.com/michaelpesavento813-ops/ANTA
 | A-010 | Release blocker | Galaxy A14 reported repeated stops after importing a photo and attempting Deep Scan. The preview passed an immutable bitmap through a full-frame crop that could return the same bitmap. Closing MediaPipe's image container could then recycle the preview. | Give MediaPipe an owned crop or copy. Keep displayed bitmaps alive for the renderer. CI 46531604036 passed the imported-photo preview and two- and 16-face immutable bitmap regressions. The Galaxy A14 reproduction requires confirmation on the new build. |
 
 The exact [0.10.1-dev candidate](https://github.com/michaelpesavento813-ops/ANTARES/actions/runs/46531604036/artifacts/15431797955) passed Android 15 emulator acceptance. Back up existing SUBJECTs before replacing a prior development APK signed by a different certificate. See the [test report](TEST_REPORT.md#deep-scan-imported-photo-crash).
+
+## Isolation with overlapping subject outlines
+
+| ID | Severity | Reproduction and cause | Correction |
+| --- | --- | --- | --- |
+| A-011 | Selection blocker | Draw a region around one person in a group photo and tap Isolate Subject. The same region could intersect both body proposals and was rejected without a way to choose a person. | Pin Isolate Subject below the photo workspace. Use visible face targets for composites, ask the user who to keep when a region contains multiple faces, and use that confirmed face to seed the editable cutout. |
+
+The proposed cutout is still subject to review. When a detected bystander's face remains visible or the chosen face is missing, the preview gives a correction and keeps saving disabled. The Galaxy A14 check uses the same group photo and includes drawing across two faces, choosing each person and checking the preview before saving.
+
+The exact [0.10.2-dev candidate](https://github.com/michaelpesavento813-ops/ANTARES/actions/runs/46548827454/artifacts/15439588013) passed Android 15 emulator acceptance. See [the isolation test report](TEST_REPORT.md#overlapping-people-and-subject-isolation).
