@@ -536,7 +536,7 @@ class AcceptanceRunner : Instrumentation() {
             do {
                 runOnMainSync {
                     val content = page.findViewById<View>(android.R.id.content)
-                    loaded = view(content, "Tap the face of the person you want to keep.") != null
+                    loaded = view(content, "Tap the face of the person you want to keep.\nConfirmed references: 0 of 4 maximum.") != null
                 }
                 if (!loaded) SystemClock.sleep(100)
             } while (!loaded && SystemClock.elapsedRealtime() < deadline)
