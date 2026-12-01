@@ -474,7 +474,16 @@ class AcceptanceRunner : Instrumentation() {
             val firstPhoto = doc("antares-first.png", "image/png", bytes)
             verifyFirstPhoto(prefs, firstPhoto, bytes)
             check(read(firstPhoto).contentEquals(bytes))
-            report.putString("stream", "\nPASS: Android 15 import, new SUBJECT first-photo picker result and private staging, malformed isolation, exact match, no-face and 478-point inference, batch JSON/CSV/PNG readback, partial export recovery, occupied destination rejection, reopened queue, and 12 idle handoffs. Five backgrounds, native cutout, mask brushes, mask reuse, overlapping isolation target and bystander checks, body geometry offsets, and signed age controls passed. Subject creation, rename, isolation, verified backup, truncated restore rollback, remapped restore and pending-delete rejection passed. Metric JSON import, incompatible evidence rejection, legacy migration, scoped persistence and byte-exact backup/restore passed. Native scan intake routing, camera URI import, mesh validation, scoping, source-unit measurement, JSON and CSV readback, and backup passed. Four workflow routes, imported-photo scan preview, cancellation, region-limited edits, immutable two-face and 16-face isolation checks, and two-reference composite passed. Max normalized coordinate drift $maxDelta. Duration ${SystemClock.elapsedRealtime() - checkStarted} ms.\n")
+            val crowdProject = ProjectStore(targetContext).use { it.addProject("Isolate overlapping people") }
+            val twoPersonBytes = twoPersonFixture(portraitBytes)
+            val crowdSource = doc("isolation-two-person.png", "image/png", twoPersonBytes)
+            val crowdId = ProjectStore(targetContext).use {
+                it.queue(crowdProject, "import", crowdSource.toString(), "Two-person fixture")
+            }
+            await(crowdId)
+            verifyIsolationTap(crowdProject, crowdId)
+            check(read(crowdSource).contentEquals(twoPersonBytes))
+            report.putString("stream", "\nPASS: Android 15 import, new SUBJECT first-photo picker result and private staging, malformed isolation, exact match, no-face and 478-point inference, batch JSON/CSV/PNG readback, partial export recovery, occupied destination rejection, reopened queue, and 12 idle handoffs. Five backgrounds, native cutout, mask brushes, mask reuse, overlapping isolation target and bystander checks, two-person isolate button routing, body geometry offsets, and signed age controls passed. Subject creation, rename, isolation, verified backup, truncated restore rollback, remapped restore and pending-delete rejection passed. Metric JSON import, incompatible evidence rejection, legacy migration, scoped persistence and byte-exact backup/restore passed. Native scan intake routing, camera URI import, mesh validation, scoping, source-unit measurement, JSON and CSV readback, and backup passed. Four workflow routes, imported-photo scan preview, cancellation, region-limited edits, immutable two-face and 16-face isolation checks, and two-reference composite passed. Max normalized coordinate drift $maxDelta. Duration ${SystemClock.elapsedRealtime() - checkStarted} ms.\n")
             finish(Activity.RESULT_OK, report)
         } catch (error: Throwable) {
             report.putString("stream", "\nFAIL: ${error.stackTraceToString()}\n")
@@ -490,6 +499,81 @@ class AcceptanceRunner : Instrumentation() {
         check(result.getString("calibrationStatus") == "uncalibrated")
         check(result.getString("physicalValidation") == "unverified")
         check(!result.has("physicalUnits"))
+    }
+
+    private fun twoPersonFixture(portrait: ByteArray): ByteArray {
+        val original = requireNotNull(BitmapFactory.decodeByteArray(portrait, 0, portrait.size))
+        val frame = Bitmap.createBitmap(512, 256, Bitmap.Config.ARGB_8888)
+        try {
+            Canvas(frame).apply {
+                drawBitmap(original, null, android.graphics.Rect(0, 0, 256, 256), null)
+                drawBitmap(original, null, android.graphics.Rect(256, 0, 512, 256), null)
+            }
+            return ByteArrayOutputStream().apply { check(frame.compress(Bitmap.CompressFormat.PNG, 100, this)) }.toByteArray()
+        } finally {
+            original.recycle()
+            frame.recycle()
+        }
+    }
+
+    private fun verifyIsolationTap(project: Long, photo: Long) {
+        val page = startActivitySync(Intent(targetContext, WorkflowActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            .putExtra("workflow", Workflow.COMPOSITE.name).putExtra("project", project).putExtra("photo", photo))
+        val requests = mutableListOf<WorkflowRequest>()
+        val editor = object : ActivityMonitor() {
+            override fun onStartActivity(intent: Intent): ActivityResult? {
+                if (intent.component?.className != CompositeEditorActivity::class.java.name) return null
+                check(intent.getBooleanExtra("isolate", false))
+                requests.add(WorkflowRequest.decode(requireNotNull(intent.getStringExtra("request"))))
+                return ActivityResult(Activity.RESULT_CANCELED, Intent())
+            }
+        }
+        addMonitor(editor)
+        try {
+            val deadline = SystemClock.elapsedRealtime() + 35_000
+            var loaded = false
+            do {
+                runOnMainSync {
+                    val content = page.findViewById<View>(android.R.id.content)
+                    loaded = view(content, "Tap the face of the person you want to keep.") != null
+                }
+                if (!loaded) SystemClock.sleep(100)
+            } while (!loaded && SystemClock.elapsedRealtime() < deadline)
+            check(loaded) { "Two-person image did not reach subject selection" }
+            runOnMainSync {
+                val content = page.findViewById<View>(android.R.id.content)
+                val preview = requireNotNull(view(content, "Photo with numbered subject outlines. Use the buttons below for selection."))
+                val rendered = Bitmap.createBitmap(preview.width, preview.height, Bitmap.Config.ARGB_8888)
+                try { preview.draw(Canvas(rendered)) } finally { rendered.recycle() }
+                val fit = minOf(preview.width / 512f, preview.height / 256f)
+                val photoWidth = 512f * fit
+                val photoHeight = 256f * fit
+                val isolate = view(content, "Isolate Subject") as Button
+                for (x in listOf(0.22f, 0.72f)) {
+                    val pressX = (preview.width - photoWidth) / 2 + x * photoWidth
+                    val pressY = (preview.height - photoHeight) / 2 + 0.25f * photoHeight
+                    val time = SystemClock.uptimeMillis()
+                    for (action in listOf(android.view.MotionEvent.ACTION_DOWN, android.view.MotionEvent.ACTION_UP)) {
+                        val event = android.view.MotionEvent.obtain(time, time, action, pressX, pressY, 0)
+                        try { check(preview.dispatchTouchEvent(event)) } finally { event.recycle() }
+                    }
+                    check(isolate.performClick())
+                }
+            }
+            check(requests.size == 2) { "Both selected people should open an isolation preview" }
+            val anchors = requests.map { request ->
+                val reference = request.references.single()
+                check(reference.photoId == photo)
+                val target = requireNotNull(reference.target)
+                reference.region.left + (reference.region.right - reference.region.left) * target.x
+            }
+            check(anchors.first() < 0.5f && anchors.last() > 0.5f)
+        } finally {
+            removeMonitor(editor)
+            runOnMainSync { page.finish() }
+            waitForIdleSync()
+        }
     }
 
     private fun verifyOverlappingIsolation(photo: Long) {

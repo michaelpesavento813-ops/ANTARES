@@ -54,6 +54,8 @@ internal data class Region(val left: Float, val top: Float, val right: Float, va
     }
 }
 
+private const val MAX_CUTOUT_BYSTANDERS = 512
+
 internal data class SubjectReference(
     val photoId: Long,
     val region: Region,
@@ -61,7 +63,7 @@ internal data class SubjectReference(
     val bystanders: List<CompositePoint> = emptyList()
 ) {
     init {
-        require(bystanders.size <= 64 && (target != null || bystanders.isEmpty()))
+        require(bystanders.size <= MAX_CUTOUT_BYSTANDERS && (target != null || bystanders.isEmpty()))
     }
 
     fun json() = JSONObject().put("photoId", photoId).put("region", region.json()).apply {
@@ -74,7 +76,7 @@ internal data class SubjectReference(
     companion object {
         fun read(row: JSONObject): SubjectReference {
             val others = row.optJSONArray("bystanders") ?: JSONArray()
-            require(others.length() <= 64)
+            require(others.length() <= MAX_CUTOUT_BYSTANDERS)
             return SubjectReference(row.getLong("photoId"), Region.read(row.getJSONArray("region")),
                 row.optJSONArray("target")?.let(CompositePoint::read),
                 List(others.length()) { CompositePoint.read(others.getJSONArray(it)) })
@@ -99,7 +101,7 @@ internal fun cutoutReference(
         ((point.x - crop.left) / (crop.right - crop.left)).coerceIn(0f, 1f),
         ((point.y - crop.top) / (crop.bottom - crop.top)).coerceIn(0f, 1f))
     val others = faces.asSequence().filter { it != chosen }.map(Region::center)
-        .filter { crop.contains(it.x, it.y) }.take(64).map(::relative).toList()
+        .filter { crop.contains(it.x, it.y) }.map(::relative).toList()
     return SubjectReference(photoId, crop, relative(target), others)
 }
 
